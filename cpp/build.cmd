@@ -1,0 +1,18 @@
+@echo off
+rem Builds build\MouseBattery.exe with the MSVC toolchain (Visual Studio Build Tools, C++ workload).
+setlocal
+cd /d "%~dp0"
+
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" (echo Visual Studio Build Tools not found. & exit /b 1)
+for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+if not defined VSDIR (echo C++ build tools not installed. & exit /b 1)
+set "PATH=%PATH%;%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+
+if not exist build mkdir build
+rc /nologo /fo build\app.res app.rc || exit /b 1
+cl /nologo /std:c++20 /O1 /MT /EHsc /W4 /permissive- /DUNICODE /D_UNICODE /DNOMINMAX ^
+   /Fobuild\ /Febuild\MouseBattery.exe main.cpp hidpp.cpp build\app.res ^
+   /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF || exit /b 1
+echo Built build\MouseBattery.exe
