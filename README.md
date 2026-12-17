@@ -6,15 +6,20 @@ A tiny Windows tray app that shows the battery level of your Logitech wireless m
 
 The tray icon is a small battery whose fill drops as the charge goes down. Hover over it to see the exact percentage and roughly how many hours of use are left.
 
-| Icon | Meaning |
-|---|---|
-| Green fill | above 35 % |
-| Orange fill | 16 – 35 % |
-| Red fill | 15 % or less |
-| Blue fill with a lightning bolt | charging |
-| Empty grey outline | mouse asleep, off, or not found |
+Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a coloured square showing the percentage. Both styles adapt to a dark or light taskbar:
 
-Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a coloured square showing the percentage.
+| | 100 % | 80 % | 55 % | 30 % | 15 % | 3 % | Charging | Charging, low | Full, on cable | Not found |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| **Battery**, dark taskbar | <img src="docs/icons/battery-dark-100.png" width="40"> | <img src="docs/icons/battery-dark-80.png" width="40"> | <img src="docs/icons/battery-dark-55.png" width="40"> | <img src="docs/icons/battery-dark-30.png" width="40"> | <img src="docs/icons/battery-dark-15.png" width="40"> | <img src="docs/icons/battery-dark-3.png" width="40"> | <img src="docs/icons/battery-dark-charging.png" width="40"> | <img src="docs/icons/battery-dark-charging-low.png" width="40"> | <img src="docs/icons/battery-dark-full.png" width="40"> | <img src="docs/icons/battery-dark-notfound.png" width="40"> |
+| **Battery**, light taskbar | <img src="docs/icons/battery-light-100.png" width="40"> | <img src="docs/icons/battery-light-80.png" width="40"> | <img src="docs/icons/battery-light-55.png" width="40"> | <img src="docs/icons/battery-light-30.png" width="40"> | <img src="docs/icons/battery-light-15.png" width="40"> | <img src="docs/icons/battery-light-3.png" width="40"> | <img src="docs/icons/battery-light-charging.png" width="40"> | <img src="docs/icons/battery-light-charging-low.png" width="40"> | <img src="docs/icons/battery-light-full.png" width="40"> | <img src="docs/icons/battery-light-notfound.png" width="40"> |
+| **Number**, dark taskbar | <img src="docs/icons/number-dark-100.png" width="40"> | <img src="docs/icons/number-dark-80.png" width="40"> | <img src="docs/icons/number-dark-55.png" width="40"> | <img src="docs/icons/number-dark-30.png" width="40"> | <img src="docs/icons/number-dark-15.png" width="40"> | <img src="docs/icons/number-dark-3.png" width="40"> | <img src="docs/icons/number-dark-charging.png" width="40"> | <img src="docs/icons/number-dark-charging-low.png" width="40"> | <img src="docs/icons/number-dark-full.png" width="40"> | <img src="docs/icons/number-dark-notfound.png" width="40"> |
+| **Number**, light taskbar | <img src="docs/icons/number-light-100.png" width="40"> | <img src="docs/icons/number-light-80.png" width="40"> | <img src="docs/icons/number-light-55.png" width="40"> | <img src="docs/icons/number-light-30.png" width="40"> | <img src="docs/icons/number-light-15.png" width="40"> | <img src="docs/icons/number-light-3.png" width="40"> | <img src="docs/icons/number-light-charging.png" width="40"> | <img src="docs/icons/number-light-charging-low.png" width="40"> | <img src="docs/icons/number-light-full.png" width="40"> | <img src="docs/icons/number-light-notfound.png" width="40"> |
+
+- **Green:** above 35 %. **Orange:** 16 – 35 %. **Red:** 15 % or less.
+- **Blue:** charging (the battery style adds a lightning bolt). Blue without a bolt, or **F** in the number style, means fully charged on the cable.
+- **Grey:** the mouse is asleep, switched off, or not found.
+
+The pictures are rendered by the app itself (`MouseBattery.exe --preview`), enlarged from the 16 × 16 pixel tray icon.
 
 ## Features
 
@@ -24,7 +29,7 @@ Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a
 
 ## Download & use
 
-1. Download `MouseBattery.exe` (about 330 KB) from the [latest release](../../releases/latest). It's a single file with no dependencies — nothing to install, no .NET or runtime needed.
+1. Download `MouseBattery.exe` (about 390 KB) from the [latest release](../../releases/latest). It's a single file with no dependencies — nothing to install, no .NET or runtime needed.
 2. Put it in a folder you'll keep (e.g. `C:\Tools`) and double-click it.
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
@@ -78,6 +83,7 @@ Project layout:
 | `src/autostart.*` | Start with Windows (sign-in task) |
 | `src/resource.h` | The version number (change it only here) |
 | `res/` | App icon, manifest and version info (`app.rc`) |
+| `docs/icons/` | Pictures of every icon state for this README |
 | `build.cmd` | Builds the exe |
 | `.github/workflows/build.yml` | Automatic builds on GitHub |
 
