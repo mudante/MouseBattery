@@ -61,7 +61,22 @@ Then:
 .\build.cmd
 ```
 
-Output: `build\MouseBattery.exe`.
+Output: `build\MouseBattery.exe` (temporary files go to `build\obj\`).
+
+Project layout:
+
+| Path | What's in it |
+|---|---|
+| `src/main.cpp` | Tray icon, menu, notifications, startup |
+| `src/hidpp.*` | Talking to the mouse: Logitech HID++ battery reads and live events |
+| `src/icons.*` | Drawing the tray icons |
+| `src/drain.*` | "Time left" estimate |
+| `src/settings.*` | Settings in the registry |
+| `src/update.*` | Check for updates and self-update |
+| `src/resource.h` | The version number (change it only here) |
+| `res/` | App icon, manifest and version info (`app.rc`) |
+| `build.cmd` | Builds the exe |
+| `.github/workflows/build.yml` | Automatic builds on GitHub |
 
 Every push and pull request is also built on GitHub Actions ([`build.yml`](.github/workflows/build.yml)); the exe is kept as a build artifact. Publishing a release builds the exe from its tag and attaches it automatically.
 
