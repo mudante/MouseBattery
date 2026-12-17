@@ -32,6 +32,8 @@ constexpr UINT WM_TRAY = WM_APP + 1;
 constexpr UINT WM_READING = WM_APP + 2;
 constexpr UINT WM_HIDPP_EVENT = WM_APP + 3;
 constexpr UINT WM_UPDATE_RESULT = WM_APP + 4;
+constexpr UINT WM_INSTALL_RESULT = WM_APP + 5;
+constexpr wchar_t kMutexName[] = L"MouseBatteryTray-single-instance";
 constexpr UINT_PTR TIMER_POLL = 1;
 constexpr UINT_PTR TIMER_SOON = 2;
 // The listener delivers wake-ups and battery changes as they happen; polling is only a fallback.
@@ -73,7 +75,10 @@ struct App
 
     DrainTracker drain;
     int warned = 0; // 0 = none this discharge, 1 = low warning shown, 2 = critical shown
-    bool checkingUpdate = false;
+    bool checkingUpdate = false; // checking or installing; the menu item is greyed meanwhile
+    bool installing = false;
+    UpdateCheck pendingUpdate;
+    HANDLE mutex = nullptr;
 
     std::unique_ptr<Listener> listener;
 } g;
@@ -86,17 +91,6 @@ bool TaskbarIsLight()
     return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                         L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS &&
            v == 1;
-}
-
-std::wstring ExePath()
-{
-    std::wstring p(MAX_PATH, L'\0');
-    for (;;)
-    {
-        DWORD n = GetModuleFileNameW(nullptr, p.data(), static_cast<DWORD>(p.size()));
-        if (n < p.size()) { p.resize(n); return p; }
-        p.resize(p.size() * 2);
-    }
 }
 
 std::wstring ExeDir()
@@ -323,6 +317,21 @@ void OnUpdateResult(const UpdateCheck& r)
         MessageBoxW(g.hwnd, (L"Couldn't check for updates.\n\n" + r.error).c_str(), L"MouseBattery",
                     flags | MB_OK | MB_ICONWARNING);
     }
+    else if (r.newer && !r.assetUrl.empty())
+    {
+        std::wstring text = L"MouseBattery " + r.latest + L" is available (you have " + CurrentVersion() +
+                            L").\n\nUpdate now? The app restarts by itself.";
+        if (MessageBoxW(g.hwnd, text.c_str(), L"MouseBattery", flags | MB_YESNO | MB_ICONINFORMATION) == IDYES)
+        {
+            g.checkingUpdate = g.installing = true;
+            g.pendingUpdate = r;
+            HWND hwnd = g.hwnd;
+            std::thread([hwnd, r] {
+                auto* result = new InstallResult(InstallUpdate(r));
+                if (!PostMessageW(hwnd, WM_INSTALL_RESULT, 0, reinterpret_cast<LPARAM>(result))) delete result;
+            }).detach();
+        }
+    }
     else if (r.newer)
     {
         std::wstring text = L"MouseBattery " + r.latest + L" is available (you have " + CurrentVersion() +
@@ -335,6 +344,42 @@ void OnUpdateResult(const UpdateCheck& r)
         MessageBoxW(g.hwnd, (L"You're up to date (version " + CurrentVersion() + L").").c_str(), L"MouseBattery",
                     flags | MB_OK | MB_ICONINFORMATION);
     }
+}
+
+void OnInstallResult(const InstallResult& r)
+{
+    g.checkingUpdate = g.installing = false;
+    const UINT flags = MB_SETFOREGROUND | MB_TOPMOST;
+    if (!r.ok)
+    {
+        std::wstring text = L"Couldn't install the update. Your current version is unchanged.\n\n" + r.error +
+                            L"\n\nOpen the download page instead?";
+        if (MessageBoxW(g.hwnd, text.c_str(), L"MouseBattery", flags | MB_YESNO | MB_ICONWARNING) == IDYES)
+            ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+
+    // Let the new version take over: free the single-instance lock, start it, and exit.
+    if (g.mutex)
+    {
+        ReleaseMutex(g.mutex);
+        CloseHandle(g.mutex);
+        g.mutex = nullptr;
+    }
+    std::wstring cmd = L"\"" + ExePath() + L"\" --updated";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    else
+    {
+        MessageBoxW(g.hwnd, L"MouseBattery was updated. Start it again to use the new version.", L"MouseBattery",
+                    flags | MB_OK | MB_ICONINFORMATION);
+    }
+    DestroyWindow(g.hwnd);
 }
 
 void ShowMenu(int x, int y)
@@ -376,7 +421,9 @@ void ShowMenu(int x, int y)
     AppendMenuW(m, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g.checkingUpdate ? MF_GRAYED : 0), ID_CHECK_UPDATE,
-                g.checkingUpdate ? L"Checking for updates…" : L"Check for updates…");
+                g.installing       ? L"Updating…"
+                : g.checkingUpdate ? L"Checking for updates…"
+                                   : L"Check for updates…");
     AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit");
 
     SetForegroundWindow(g.hwnd); // so the menu closes when clicking elsewhere
@@ -433,6 +480,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         std::unique_ptr<UpdateCheck> r(reinterpret_cast<UpdateCheck*>(lp));
         OnUpdateResult(*r);
+        return 0;
+    }
+
+    case WM_INSTALL_RESULT:
+    {
+        std::unique_ptr<InstallResult> r(reinterpret_cast<InstallResult*>(lp));
+        OnInstallResult(*r);
         return 0;
     }
 
@@ -536,7 +590,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool probe = false, receiversOnly = false, preview = false, checkUpdate = false;
+    bool probe = false, receiversOnly = false, preview = false, checkUpdate = false, updated = false;
     int listenSeconds = 0;
     for (int i = 1; i < argc; ++i)
     {
@@ -544,6 +598,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
         if (wcscmp(argv[i], L"--preview") == 0) preview = true;
         if (wcscmp(argv[i], L"--check-update") == 0) checkUpdate = true;
+        if (wcscmp(argv[i], L"--updated") == 0) updated = true;
         if (wcscmp(argv[i], L"--listen") == 0)
             listenSeconds = (i + 1 < argc) ? (std::max)(1, _wtoi(argv[i + 1])) : 60;
     }
@@ -563,7 +618,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     {
         UpdateCheck r = CheckForUpdate();
         std::wstring log = L"current=" + CurrentVersion() + L"\r\n";
-        log += r.ok ? L"latest=" + r.latest + L"\r\nnewer=" + (r.newer ? L"yes" : L"no") + L"\r\n"
+        log += r.ok ? L"latest=" + r.latest + L"\r\nnewer=" + (r.newer ? L"yes" : L"no") + L"\r\nasset=" +
+                          r.assetUrl + L"\r\nsha256=" + r.sha256 + L"\r\n"
                     : L"error=" + r.error + L"\r\n";
         WriteUtf8File(ExeDir() + L"update.log", log);
         return 0;
@@ -575,8 +631,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     // Single instance (same name as v1, so the two can't run at the same time).
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"MouseBatteryTray-single-instance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    // After a self-update the previous version may still be closing: wait for it briefly.
+    g.mutex = CreateMutexW(nullptr, FALSE, kMutexName);
+    if (!g.mutex) return 0;
+    DWORD wait = WaitForSingleObject(g.mutex, updated ? 10'000 : 0);
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED)
+    {
+        CloseHandle(g.mutex);
+        return 0;
+    }
+    if (updated) std::thread(CleanUpAfterUpdate).detach();
 
     g.drain.Load();
 
@@ -600,6 +664,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     AddTrayIcon();
     SetDisplay(std::nullopt, L"Looking for mouse…");
+    if (updated) Notify(L"MouseBattery updated", L"Now running version " + CurrentVersion() + L".");
     Refresh();
 
     HWND hwnd = g.hwnd;
@@ -617,6 +682,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     if (devNotify) UnregisterDeviceNotification(devNotify);
     if (g.icon) DestroyIcon(g.icon);
-    if (mutex) CloseHandle(mutex);
+    if (g.mutex)
+    {
+        ReleaseMutex(g.mutex);
+        CloseHandle(g.mutex);
+    }
     return 0;
 }
