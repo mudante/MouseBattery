@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -27,10 +28,13 @@ namespace
 {
 constexpr UINT WM_TRAY = WM_APP + 1;
 constexpr UINT WM_READING = WM_APP + 2;
+constexpr UINT WM_HIDPP_EVENT = WM_APP + 3;
 constexpr UINT_PTR TIMER_POLL = 1;
 constexpr UINT_PTR TIMER_SOON = 2;
-constexpr UINT kPollMs = 60'000;
+// The listener delivers wake-ups and battery changes as they happen; polling is only a fallback.
+constexpr UINT kPollMs = 5 * 60'000;
 constexpr UINT kAfterPlugMs = 3'000;
+constexpr UINT kAfterWakeMs = 1'000;
 
 enum MenuId : UINT { ID_STATUS = 100, ID_REFRESH, ID_AUTOSTART, ID_QUIT };
 
@@ -50,6 +54,8 @@ struct App
 
     std::optional<BatteryReading> shown;
     std::wstring text;
+
+    std::unique_ptr<Listener> listener;
 } g;
 
 // ---------- settings ----------
@@ -190,9 +196,8 @@ void SetDisplay(const std::optional<BatteryReading>& r, const std::wstring& text
     if (old) DestroyIcon(old);
 }
 
-void OnReading(std::optional<BatteryReading> r)
+void Show(const std::optional<BatteryReading>& r)
 {
-    g.refreshing = false;
     wchar_t buf[256];
     if (r)
     {
@@ -214,11 +219,36 @@ void OnReading(std::optional<BatteryReading> r)
     }
 }
 
+void OnReading(const std::optional<BatteryReading>& r)
+{
+    g.refreshing = false;
+    Show(r);
+}
+
+void OnHidppEvent(const HidppEvent& e)
+{
+    switch (e.kind)
+    {
+    case HidppEvent::Connected:
+        // Mouse woke up or was switched on: give it a moment, then read the battery.
+        SetTimer(g.hwnd, TIMER_SOON, kAfterWakeMs, nullptr);
+        break;
+    case HidppEvent::Disconnected:
+        // Asleep or switched off: grey icon right away, keeping the last known level in the tooltip.
+        if (!g.refreshing) Show(std::nullopt);
+        break;
+    case HidppEvent::Battery:
+        Show(e.reading);
+        SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // fresh data: restart the fallback countdown
+        break;
+    }
+}
+
 void Refresh()
 {
     if (g.refreshing) return;
     g.refreshing = true;
-    SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // restart the 60 s countdown
+    SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // restart the fallback countdown
 
     HWND hwnd = g.hwnd;
     std::thread([hwnd] {
@@ -270,7 +300,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_READING:
     {
         std::unique_ptr<std::optional<BatteryReading>> r(reinterpret_cast<std::optional<BatteryReading>*>(lp));
-        OnReading(std::move(*r));
+        OnReading(*r);
+        return 0;
+    }
+
+    case WM_HIDPP_EVENT:
+    {
+        std::unique_ptr<HidppEvent> e(reinterpret_cast<HidppEvent*>(lp));
+        OnHidppEvent(*e);
         return 0;
     }
 
@@ -282,7 +319,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DEVICECHANGE:
         // Receiver or cable plugged/unplugged: check again shortly.
         if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE)
+        {
             SetTimer(hwnd, TIMER_SOON, kAfterPlugMs, nullptr);
+            if (g.listener) g.listener->Rescan();
+        }
         return TRUE;
 
     case WM_SETTINGCHANGE:
@@ -292,6 +332,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
+        g.listener.reset(); // stops and joins the listener thread
         Shell_NotifyIconW(NIM_DELETE, &g.nid);
         PostQuitMessage(0);
         return 0;
@@ -341,6 +382,34 @@ void RunProbe(bool receiversOnly)
     path = path.substr(0, path.find_last_of(L'\\') + 1) + L"probe.log";
     WriteUtf8File(path, log);
 }
+
+// Logs listener events with timestamps to listen.log next to the exe for `seconds`.
+void RunListen(int seconds)
+{
+    std::wstring path = ExePath();
+    path = path.substr(0, path.find_last_of(L'\\') + 1) + L"listen.log";
+
+    std::mutex m;
+    std::wstring log;
+    auto add = [&](const std::wstring& line) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t ts[16];
+        swprintf_s(ts, L"%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+        std::lock_guard lock(m);
+        log += ts + line + L"\r\n";
+        WriteUtf8File(path, log); // rewrite each time so progress is visible while running
+    };
+
+    auto r = ReadBattery(false, nullptr); // teaches the listener which battery feature to watch
+    add(r ? L"Initial reading: " + std::to_wstring(r->percent) + L"%" : L"Initial reading: none");
+
+    {
+        Listener listener([&](const HidppEvent&) {}, add);
+        Sleep(static_cast<DWORD>(seconds) * 1000);
+    }
+    add(L"Done");
+}
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
@@ -348,16 +417,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool probe = false, receiversOnly = false;
+    int listenSeconds = 0;
     for (int i = 1; i < argc; ++i)
     {
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
+        if (wcscmp(argv[i], L"--listen") == 0)
+            listenSeconds = (i + 1 < argc) ? (std::max)(1, _wtoi(argv[i + 1])) : 60;
     }
     LocalFree(argv);
 
     if (probe)
     {
         RunProbe(receiversOnly);
+        return 0;
+    }
+    if (listenSeconds)
+    {
+        RunListen(listenSeconds);
         return 0;
     }
 
@@ -386,6 +463,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     AddTrayIcon();
     SetDisplay(std::nullopt, L"Looking for mouse…");
     Refresh();
+
+    HWND hwnd = g.hwnd;
+    g.listener = std::make_unique<Listener>([hwnd](const HidppEvent& e) {
+        auto* copy = new HidppEvent(e);
+        if (!PostMessageW(hwnd, WM_HIDPP_EVENT, 0, reinterpret_cast<LPARAM>(copy))) delete copy;
+    });
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)
