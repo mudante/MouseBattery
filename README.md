@@ -1,5 +1,7 @@
 # MouseBattery
 
+[![Build](https://github.com/mudante/MouseBattery/actions/workflows/build.yml/badge.svg)](https://github.com/mudante/MouseBattery/actions/workflows/build.yml)
+
 A tiny Windows tray app that shows the battery level of your Logitech wireless mouse — no G Hub required.
 
 The tray icon is a small battery whose fill drops as the charge goes down. Hover over it to see the exact percentage and roughly how many hours of use are left.
@@ -27,9 +29,11 @@ Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
 
-Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
+Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, **Check for updates…** and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
 
 Settings are stored per user under `HKCU\Software\MouseBattery`.
+
+**Updates:** the app never checks on its own. **Check for updates…** asks GitHub for the latest release and, if there's a newer one, offers to open the download page. To update, quit the app and replace the exe.
 
 ## Compatibility
 
@@ -59,4 +63,10 @@ Then:
 
 Output: `build\MouseBattery.exe`.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp`.
+Every push and pull request is also built on GitHub Actions ([`build.yml`](.github/workflows/build.yml)); the exe is kept as a build artifact. Publishing a release builds the exe from its tag and attaches it automatically.
+
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp`. `MouseBattery.exe --check-update` writes the update check's result to `update.log`.
+
+## License
+
+[MIT](LICENSE)
