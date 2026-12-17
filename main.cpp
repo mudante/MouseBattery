@@ -73,10 +73,20 @@ std::wstring ExePath()
     }
 }
 
+std::wstring AutostartCommand()
+{
+    return L"\"" + ExePath() + L"\"";
+}
+
+// Enabled only if the startup entry launches *this* exe. An entry left behind by an
+// older copy elsewhere shows as unchecked, and ticking it repoints it here.
 bool IsAutostartEnabled()
 {
-    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
-           ERROR_SUCCESS;
+    wchar_t value[MAX_PATH * 2];
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, value, &size) != ERROR_SUCCESS)
+        return false;
+    return _wcsicmp(value, AutostartCommand().c_str()) == 0;
 }
 
 void ToggleAutostart()
@@ -87,7 +97,7 @@ void ToggleAutostart()
     }
     else
     {
-        std::wstring cmd = L"\"" + ExePath() + L"\"";
+        std::wstring cmd = AutostartCommand();
         RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, cmd.c_str(),
                         static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
     }
@@ -351,7 +361,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         return 0;
     }
 
-    // Same name as the C# version, so the two can't run at the same time.
+    // Single instance (same name as v1, so the two can't run at the same time).
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"MouseBatteryTray-single-instance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 

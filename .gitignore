@@ -1,8 +1,3 @@
-bin/
-obj/
-dist/
-cpp/build/
-*.user
+build/
 .vs/
 probe.log
-preview.png

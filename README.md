@@ -14,7 +14,7 @@ The tray icon is a small battery whose fill drops as the charge goes down. Hover
 
 ## Download & use
 
-1. Download `MouseBattery.exe` from the [latest release](../../releases/latest). It's a single file with everything included — nothing to install.
+1. Download `MouseBattery.exe` (about 330 KB) from the [latest release](../../releases/latest). It's a single file with no dependencies — nothing to install, no .NET or runtime needed.
 2. Put it in a folder you'll keep (e.g. `C:\Tools`) and double-click it.
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
@@ -29,20 +29,24 @@ Other brands aren't supported (the icon stays grey). If you have several Logitec
 
 ## How it works
 
-It talks to the mouse directly over Logitech's HID++ protocol (via [HidSharp](https://github.com/IntergatedCircuits/HidSharp)) and reads one of the battery features (`0x1004` unified battery, `0x1000` battery status, or `0x1001` battery voltage). G Hub doesn't need to be installed or running.
+It talks to the mouse directly over Logitech's HID++ protocol, using only Windows' built-in HID APIs, and reads one of the battery features (`0x1004` unified battery, `0x1000` battery status, or `0x1001` battery voltage). G Hub doesn't need to be installed or running. It uses about 2 MB of RAM.
+
+Written in plain C++ against the Win32 API, no third-party libraries. (Version 1 was C#/.NET; it's in the git history and the [v1.0.0 release](../../releases/tag/v1.0.0).)
 
 ## Build from source
 
-Requires the .NET 11 SDK.
+Requires Visual Studio Build Tools with the **Desktop development with C++** workload:
 
 ```powershell
-dotnet build -c Release
+winget install Microsoft.VisualStudio.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
-Standalone single-file exe:
+Then:
 
 ```powershell
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
+.\build.cmd
 ```
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported.
+Output: `build\MouseBattery.exe`.
+
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections).
