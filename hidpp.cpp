@@ -1,5 +1,6 @@
-// Minimal Logitech HID++ 2.0 client using only Win32 (SetupAPI + hid.dll).
-// Uses the 20-byte "long" HID++ collection exclusively.
+// Minimal Logitech HID++ client using only Win32 (SetupAPI + hid.dll).
+// Requests use the 20-byte "long" HID++ collection; the listener also watches the
+// 7-byte "short" collection, where receivers report devices connecting/disconnecting.
 
 #include <windows.h>
 #include <setupapi.h>
@@ -11,6 +12,8 @@
 #include <cmath>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -22,9 +25,11 @@
 namespace
 {
 constexpr USHORT kLogitechVid = 0x046D;
+constexpr BYTE kReportShort = 0x10;
 constexpr BYTE kReportLong = 0x11;
 constexpr BYTE kSwId = 0x0A;      // arbitrary non-zero software id, echoed in replies
 constexpr BYTE kWiredIndex = 0xFF;
+constexpr BYTE kReceiverIndex = 0xFF;
 constexpr DWORD kReplyTimeoutMs = 1200;
 
 constexpr USHORT kFeatDeviceName = 0x0005;
@@ -51,11 +56,19 @@ std::wstring Hex4(USHORT v)
     return b;
 }
 
+std::wstring Widen(const char* s)
+{
+    return std::wstring(s, s + strlen(s));
+}
+
+// ---------- enumeration ----------
+
 struct Candidate
 {
     std::wstring path;
     USHORT pid;
     bool receiver;
+    USHORT reportLen; // 20 = long HID++ collection, 7 = short
 };
 
 std::vector<Candidate> Enumerate()
@@ -84,22 +97,23 @@ std::vector<Candidate> Enumerate()
         if (h == INVALID_HANDLE_VALUE) continue;
 
         HIDD_ATTRIBUTES attr{sizeof(attr)};
-        bool ok = HidD_GetAttributes(h, &attr) && attr.VendorID == kLogitechVid;
-        if (ok)
+        USHORT len = 0;
+        if (HidD_GetAttributes(h, &attr) && attr.VendorID == kLogitechVid)
         {
             PHIDP_PREPARSED_DATA pp = nullptr;
-            ok = false;
             if (HidD_GetPreparsedData(h, &pp))
             {
                 HIDP_CAPS caps{};
-                ok = HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage >= 0xFF00 &&
-                     caps.InputReportByteLength == 20 && caps.OutputReportByteLength == 20;
+                if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage >= 0xFF00 &&
+                    caps.InputReportByteLength == caps.OutputReportByteLength &&
+                    (caps.InputReportByteLength == 20 || caps.InputReportByteLength == 7))
+                    len = caps.InputReportByteLength;
                 HidD_FreePreparsedData(pp);
             }
         }
         CloseHandle(h);
 
-        if (ok) out.push_back({detail->DevicePath, attr.ProductID, Contains(kReceiverPids, attr.ProductID)});
+        if (len) out.push_back({detail->DevicePath, attr.ProductID, Contains(kReceiverPids, attr.ProductID), len});
     }
     SetupDiDestroyDeviceInfoList(set);
 
@@ -110,15 +124,40 @@ std::vector<Candidate> Enumerate()
     return out;
 }
 
+HANDLE OpenOverlapped(const std::wstring& path)
+{
+    return CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                       OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+}
+
+enum class IoResult { Ok, Timeout, Error };
+
+// One overlapped read or write with a timeout.
+IoResult SyncIo(HANDLE h, HANDLE ev, bool write, BYTE* buf, DWORD len, DWORD timeoutMs)
+{
+    OVERLAPPED ov{};
+    ov.hEvent = ev;
+    ResetEvent(ev);
+    BOOL started = write ? WriteFile(h, buf, len, nullptr, &ov) : ReadFile(h, buf, len, nullptr, &ov);
+    if (!started && GetLastError() != ERROR_IO_PENDING) return IoResult::Error;
+
+    DWORD got = 0;
+    if (WaitForSingleObject(ev, timeoutMs) != WAIT_OBJECT_0)
+    {
+        CancelIoEx(h, &ov);
+        GetOverlappedResult(h, &ov, &got, TRUE); // wait for the cancel to finish
+        return IoResult::Timeout;
+    }
+    return GetOverlappedResult(h, &ov, &got, FALSE) && got >= 5 ? IoResult::Ok : IoResult::Error;
+}
+
+// ---------- requests ----------
+
 class Device
 {
 public:
     explicit Device(const std::wstring& path)
-    {
-        h_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                         nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-        ev_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    }
+        : h_(OpenOverlapped(path)), ev_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
     ~Device()
     {
         if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_);
@@ -141,7 +180,7 @@ public:
         for (BYTE a : args)
             if (i < tx.size()) tx[i++] = a;
 
-        if (Io(true, tx.data(), 1000) != IoResult::Ok) throw std::runtime_error("write failed");
+        if (SyncIo(h_, ev_, true, tx.data(), 20, 1000) != IoResult::Ok) throw std::runtime_error("write failed");
 
         ULONGLONG deadline = GetTickCount64() + kReplyTimeoutMs;
         std::array<BYTE, 20> rx{};
@@ -150,7 +189,7 @@ public:
             ULONGLONG now = GetTickCount64();
             if (now >= deadline) throw std::runtime_error("no reply (device asleep or off?)");
 
-            switch (Io(false, rx.data(), static_cast<DWORD>(deadline - now)))
+            switch (SyncIo(h_, ev_, false, rx.data(), 20, static_cast<DWORD>(deadline - now)))
             {
             case IoResult::Timeout: throw std::runtime_error("no reply (device asleep or off?)");
             case IoResult::Error: throw std::runtime_error("read failed");
@@ -175,28 +214,8 @@ public:
     }
 
 private:
-    enum class IoResult { Ok, Timeout, Error };
-
-    IoResult Io(bool write, BYTE* buf, DWORD timeoutMs)
-    {
-        OVERLAPPED ov{};
-        ov.hEvent = ev_;
-        ResetEvent(ev_);
-        BOOL started = write ? WriteFile(h_, buf, 20, nullptr, &ov) : ReadFile(h_, buf, 20, nullptr, &ov);
-        if (!started && GetLastError() != ERROR_IO_PENDING) return IoResult::Error;
-
-        DWORD got = 0;
-        if (WaitForSingleObject(ev_, timeoutMs) != WAIT_OBJECT_0)
-        {
-            CancelIoEx(h_, &ov);
-            GetOverlappedResult(h_, &ov, &got, TRUE); // wait for the cancel to finish
-            return IoResult::Timeout;
-        }
-        return GetOverlappedResult(h_, &ov, &got, FALSE) && got >= 5 ? IoResult::Ok : IoResult::Error;
-    }
-
-    HANDLE h_ = INVALID_HANDLE_VALUE;
-    HANDLE ev_ = nullptr;
+    HANDLE h_;
+    HANDLE ev_;
 };
 
 BYTE GetFeatureIndex(Device& d, BYTE dev, USHORT feature)
@@ -251,47 +270,68 @@ int VoltageToPercent(int mv)
     return 0;
 }
 
+// Battery replies and battery events share the same payload layout per feature.
+BatteryReading Decode(USHORT feature, const BYTE* p, const std::wstring& name)
+{
+    switch (feature)
+    {
+    case kFeatUnifiedBattery: // get_status / battery event
+        return {name, p[0], p[2] == 1 || p[2] == 2, p[2] == 3, false, 0};
+    case kFeatBatteryStatus: // GetBatteryLevelStatus / event
+        return {name, p[0], p[2] == 1 || p[2] == 2 || p[2] == 4, p[2] == 3, false, 0};
+    default:
+    { // kFeatBatteryVoltage: GetBatteryInfo / event
+        int mv = (p[0] << 8) | p[1];
+        bool charging = (p[2] & 0x80) != 0;
+        bool full = charging && (p[2] & 0x07) == 1;
+        return {name, VoltageToPercent(mv), charging && !full, full, true, mv};
+    }
+    }
+}
+
+// The device the last successful reading came from, so the listener can recognise
+// its battery events (which carry the feature *index*, not the feature id).
+struct KnownDevice
+{
+    BYTE dev = 0;
+    BYTE featIdx = 0;
+    USHORT feature = 0;
+    std::wstring name;
+};
+std::mutex gKnownMutex;
+std::optional<KnownDevice> gKnown;
+
 std::optional<BatteryReading> ReadFrom(Device& d, BYTE dev, const LogFn& log)
 {
     std::wstring name = TryGetName(d, dev).value_or(L"Logitech mouse");
 
-    if (BYTE idx = GetFeatureIndex(d, dev, kFeatUnifiedBattery))
+    // Same order as before: unified battery, battery status, battery voltage.
+    for (USHORT feature : {kFeatUnifiedBattery, kFeatBatteryStatus, kFeatBatteryVoltage})
     {
-        auto r = d.Request(dev, idx, 1); // get_status
-        int st = r[2];
-        return BatteryReading{name, r[0], st == 1 || st == 2, st == 3, false, 0};
-    }
-    if (BYTE idx = GetFeatureIndex(d, dev, kFeatBatteryStatus))
-    {
-        auto r = d.Request(dev, idx, 0); // GetBatteryLevelStatus
-        int st = r[2];
-        return BatteryReading{name, r[0], st == 1 || st == 2 || st == 4, st == 3, false, 0};
-    }
-    if (BYTE idx = GetFeatureIndex(d, dev, kFeatBatteryVoltage))
-    {
-        auto r = d.Request(dev, idx, 0); // GetBatteryInfo
-        int mv = (r[0] << 8) | r[1];
-        bool charging = (r[2] & 0x80) != 0;
-        bool full = charging && (r[2] & 0x07) == 1;
-        return BatteryReading{name, VoltageToPercent(mv), charging && !full, full, true, mv};
+        BYTE idx = GetFeatureIndex(d, dev, feature);
+        if (idx == 0) continue;
+
+        // Function 1 (get_status) for unified battery, function 0 for the other two.
+        auto payload = d.Request(dev, idx, feature == kFeatUnifiedBattery ? 1 : 0);
+        {
+            std::lock_guard lock(gKnownMutex);
+            gKnown = KnownDevice{dev, idx, feature, name};
+        }
+        return Decode(feature, payload.data(), name);
     }
     if (log) log(L"    index " + std::to_wstring(dev) + L": no battery feature");
     return std::nullopt;
-}
-
-std::wstring Widen(const char* s)
-{
-    return std::wstring(s, s + strlen(s));
 }
 } // namespace
 
 std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
 {
     auto candidates = Enumerate();
-    if (receiversOnly)
-        candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                        [](const Candidate& c) { return !c.receiver; }),
-                         candidates.end());
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                                    [&](const Candidate& c) {
+                                        return c.reportLen != 20 || (receiversOnly && !c.receiver);
+                                    }),
+                     candidates.end());
 
     if (log) log(L"Found " + std::to_wstring(candidates.size()) + L" HID++ interface(s)");
 
@@ -325,4 +365,191 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
         }
     }
     return std::nullopt;
+}
+
+// ---------- listener ----------
+
+namespace
+{
+// Turns on the receiver's "wireless" notifications (HID++ 1.0 register 0x00, flag 0x000100)
+// so it reports devices going on/offline. Read-modify-write keeps any other flags set.
+void EnableWirelessNotifications(HANDLE h, const LogFn& log)
+{
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev) return;
+
+    std::array<BYTE, 7> tx{kReportShort, kReceiverIndex, 0x81, 0x00, 0, 0, 0}; // GET_REGISTER 0x00
+    std::array<BYTE, 7> rx{};
+    bool got = false;
+    if (SyncIo(h, ev, true, tx.data(), 7, 1000) == IoResult::Ok)
+    {
+        ULONGLONG deadline = GetTickCount64() + 1000;
+        while (GetTickCount64() < deadline)
+        {
+            DWORD left = static_cast<DWORD>(deadline - GetTickCount64());
+            if (SyncIo(h, ev, false, rx.data(), 7, left) != IoResult::Ok) break;
+            if (rx[0] == kReportShort && rx[1] == kReceiverIndex && rx[2] == 0x81 && rx[3] == 0x00) { got = true; break; }
+            if (rx[0] == kReportShort && rx[1] == kReceiverIndex && rx[2] == 0x8F && rx[3] == 0x81) break; // error
+        }
+    }
+
+    if (!got)
+    {
+        if (log) log(L"  could not read receiver notification flags");
+        CloseHandle(ev);
+        return;
+    }
+    if (rx[5] & 0x01)
+    {
+        if (log) log(L"  receiver notifications already on");
+        CloseHandle(ev);
+        return;
+    }
+
+    tx = {kReportShort, kReceiverIndex, 0x80, 0x00, rx[4], static_cast<BYTE>(rx[5] | 0x01), rx[6]}; // SET_REGISTER
+    bool ok = SyncIo(h, ev, true, tx.data(), 7, 1000) == IoResult::Ok;
+    if (log) log(ok ? L"  receiver notifications enabled" : L"  could not enable receiver notifications");
+    CloseHandle(ev);
+}
+
+struct Port
+{
+    HANDLE h = INVALID_HANDLE_VALUE;
+    HANDLE ev = nullptr;
+    OVERLAPPED ov{};
+    std::array<BYTE, 20> buf{};
+    DWORD len = 0;
+    bool pending = false;
+
+    ~Port()
+    {
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            if (pending)
+            {
+                DWORD got;
+                CancelIoEx(h, &ov);
+                GetOverlappedResult(h, &ov, &got, TRUE);
+            }
+            CloseHandle(h);
+        }
+        if (ev) CloseHandle(ev);
+    }
+
+    bool StartRead()
+    {
+        ov = {};
+        ov.hEvent = ev;
+        ResetEvent(ev);
+        if (!ReadFile(h, buf.data(), len, nullptr, &ov) && GetLastError() != ERROR_IO_PENDING) return false;
+        pending = true;
+        return true;
+    }
+};
+} // namespace
+
+struct Listener::Impl
+{
+    EventFn onEvent;
+    LogFn log;
+    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE rescan = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::thread thread;
+
+    void Run()
+    {
+        for (;;)
+        {
+            std::vector<std::unique_ptr<Port>> ports;
+            for (const auto& c : Enumerate())
+            {
+                auto p = std::make_unique<Port>();
+                p->h = OpenOverlapped(c.path);
+                p->ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                p->len = c.reportLen;
+                if (p->h == INVALID_HANDLE_VALUE || !p->ev) continue;
+                if (log) log(L"Listening on PID " + Hex4(c.pid) + (c.reportLen == 7 ? L" short" : L" long"));
+                if (c.receiver && c.reportLen == 7) EnableWirelessNotifications(p->h, log);
+                if (p->StartRead()) ports.push_back(std::move(p));
+            }
+
+            // Wait for reports, a stop request or a device change (max 62 ports).
+            for (;;)
+            {
+                std::vector<HANDLE> handles{stop, rescan};
+                for (auto& p : ports)
+                    if (handles.size() < MAXIMUM_WAIT_OBJECTS) handles.push_back(p->ev);
+
+                DWORD w = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
+                if (w == WAIT_OBJECT_0) return; // stop (ports clean up via destructors)
+                if (w == WAIT_OBJECT_0 + 1)
+                {
+                    // Devices changed: reopen everything after things settle.
+                    ports.clear();
+                    if (WaitForSingleObject(stop, 1500) == WAIT_OBJECT_0) return;
+                    break;
+                }
+                if (w < WAIT_OBJECT_0 + 2 || w >= WAIT_OBJECT_0 + handles.size()) return; // wait failed
+
+                Port& p = *ports[w - WAIT_OBJECT_0 - 2];
+                DWORD got = 0;
+                bool ok = GetOverlappedResult(p.h, &p.ov, &got, FALSE) != 0;
+                p.pending = false;
+                if (ok && got >= 5) Handle(p.buf.data(), got);
+                if (!ok || !p.StartRead())
+                {
+                    // Device went away; drop this port and wait for the rescan.
+                    ports.erase(ports.begin() + (w - WAIT_OBJECT_0 - 2));
+                }
+            }
+        }
+    }
+
+    void Handle(const BYTE* r, DWORD n)
+    {
+        std::optional<KnownDevice> known;
+        {
+            std::lock_guard lock(gKnownMutex);
+            known = gKnown;
+        }
+
+        // HID++ 1.0 device connection notification from a receiver.
+        if (r[0] == kReportShort && n >= 7 && r[2] == 0x41)
+        {
+            BYTE dev = r[1];
+            if (known && known->dev != kWiredIndex && known->dev != dev) return; // some other paired device
+            bool linkLost = (r[4] & 0x40) != 0;
+            if (log) log(L"Event: device " + std::to_wstring(dev) + (linkLost ? L" disconnected" : L" connected"));
+            onEvent({linkLost ? HidppEvent::Disconnected : HidppEvent::Connected, {}});
+            return;
+        }
+
+        // HID++ 2.0 battery event: feature index of the battery feature, function 0, software id 0.
+        if (r[0] == kReportLong && n >= 8 && known && r[1] == known->dev && r[2] == known->featIdx && r[3] == 0x00)
+        {
+            BatteryReading reading = Decode(known->feature, r + 4, known->name);
+            if (log) log(L"Event: battery " + std::to_wstring(reading.percent) + L"%");
+            onEvent({HidppEvent::Battery, reading});
+        }
+    }
+};
+
+Listener::Listener(EventFn onEvent, LogFn log) : impl_(std::make_unique<Impl>())
+{
+    impl_->onEvent = std::move(onEvent);
+    impl_->log = std::move(log);
+    impl_->thread = std::thread([impl = impl_.get()] { impl->Run(); });
+}
+
+Listener::~Listener()
+{
+    SetEvent(impl_->stop);
+    if (impl_->thread.joinable()) impl_->thread.join();
+    CloseHandle(impl_->stop);
+    CloseHandle(impl_->rescan);
+}
+
+void Listener::Rescan()
+{
+    SetEvent(impl_->rescan);
 }

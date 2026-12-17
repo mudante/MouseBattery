@@ -19,7 +19,7 @@ The tray icon is a small battery whose fill drops as the charge goes down. Hover
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
 
-Right-click the icon for **Refresh now**, **Start with Windows**, and **Quit**. Left-click refreshes too. Otherwise it checks every 60 seconds and whenever a receiver or cable is plugged in or out.
+Right-click the icon for **Refresh now**, **Start with Windows**, and **Quit**. Left-click refreshes too. The icon updates on its own as soon as the mouse wakes up, goes to sleep or reports a new battery level, and when a receiver or cable is plugged in or out. As a fallback it also checks every 5 minutes.
 
 ## Compatibility
 
@@ -49,4 +49,4 @@ Then:
 
 Output: `build\MouseBattery.exe`.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections).
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`.
