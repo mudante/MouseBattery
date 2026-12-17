@@ -580,6 +580,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool probe = false, receiversOnly = false, preview = false, checkUpdate = false, updated = false;
+    int previewSize = 0; // --preview [size]: 0 = this display's tray icon size
     int listenSeconds = 0;
     const wchar_t* autostartArg = nullptr; // --autostart on|off|status
     for (int i = 1; i < argc; ++i)
@@ -588,7 +589,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             autostartArg = (i + 1 < argc) ? argv[i + 1] : L"status";
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
-        if (wcscmp(argv[i], L"--preview") == 0) preview = true;
+        if (wcscmp(argv[i], L"--preview") == 0)
+        {
+            preview = true;
+            if (i + 1 < argc && _wtoi(argv[i + 1]) > 0) previewSize = std::clamp(_wtoi(argv[i + 1]), 16, 64);
+        }
         if (wcscmp(argv[i], L"--check-update") == 0) checkUpdate = true;
         if (wcscmp(argv[i], L"--updated") == 0) updated = true;
         if (wcscmp(argv[i], L"--listen") == 0)
@@ -629,7 +634,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     if (preview)
     {
-        WriteIconPreview(ExeDir() + L"preview.bmp", (std::max)(16, GetSystemMetrics(SM_CXSMICON)));
+        WriteIconPreview(ExeDir() + L"preview.bmp",
+                         previewSize ? previewSize : (std::max)(16, GetSystemMetrics(SM_CXSMICON)));
         return 0;
     }
 
