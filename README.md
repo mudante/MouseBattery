@@ -33,7 +33,7 @@ Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style*
 
 Settings are stored per user under `HKCU\Software\MouseBattery`.
 
-**Updates:** the app never checks on its own. **Check for updates…** asks GitHub for the latest release and, if there's a newer one, offers to open the download page. To update, quit the app and replace the exe.
+**Updates:** the app never checks on its own. **Check for updates…** asks GitHub for the latest release and, if there's a newer one, offers to install it: it downloads the new `MouseBattery.exe` into the same folder, checks it (a Windows program of the expected version, with the SHA-256 checksum GitHub reports), swaps it in place of the old file and restarts. The file keeps its name and folder, so Start with Windows and the tray pin keep working. If anything goes wrong, the old version stays and it offers the download page instead.
 
 ## Compatibility
 
