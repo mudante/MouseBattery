@@ -19,7 +19,7 @@ Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a
 ## Features
 
 - **Low-battery warning:** a Windows notification when the battery drops to 20 % (change it or turn it off under **Low battery warning** in the menu), and a last one at 5 %. Each fires once per discharge. Do Not Disturb holds them back.
-- **Time left:** after about 2 hours of use and a 3 % drop, the tooltip estimates how long the battery will last. Only time the mouse is actually awake counts, so leaving it asleep overnight doesn't skew it. It resets when you charge.
+- **Time left:** after about 2 hours of use and a 3 % drop, the tooltip estimates how long the battery will last (until then it shows *Estimating time left…*). Only time the mouse is actually awake counts, so leaving it asleep overnight doesn't skew it. It resets when you charge.
 - **Instant updates:** the icon changes as soon as the mouse wakes up, goes to sleep, reports a new level, or a receiver or cable is plugged in or out.
 
 ## Download & use

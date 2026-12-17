@@ -204,7 +204,11 @@ void Show(const std::optional<BatteryReading>& r)
         swprintf_s(buf, L"%s: %s%d%%%s", r->name.c_str(), r->estimated ? L"~" : L"", r->percent, state);
         std::wstring text = buf;
         if (!r->charging && !r->full)
-            if (auto hours = g.drain.HoursLeft(r->percent)) text += L"\n" + TimeLeftText(*hours);
+        {
+            // Until there's enough data (~2 h of use and a 3 % drop), say so instead of showing nothing.
+            auto hours = g.drain.HoursLeft(r->percent);
+            text += L"\n" + (hours ? TimeLeftText(*hours) : std::wstring(L"Estimating time left…"));
+        }
         SetDisplay(r, text);
     }
     else if (g.last)
