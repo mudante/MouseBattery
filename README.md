@@ -33,6 +33,8 @@ Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style*
 
 Settings are stored per user under `HKCU\Software\MouseBattery`.
 
+**Start with Windows** creates a Task Scheduler task (*MouseBattery (your user name)*) that starts the app as soon as you sign in. Apps in Windows' normal startup list are started about 10 seconds later, one after another. If the task can't be created, it falls back to that startup list. Untick it to remove the task again.
+
 **Updates:** the app never checks on its own. **Check for updates…** asks GitHub for the latest release and, if there's a newer one, offers to install it: it downloads the new `MouseBattery.exe` into the same folder, checks it (a Windows program of the expected version, with the SHA-256 checksum GitHub reports), swaps it in place of the old file and restarts. The file keeps its name and folder, so Start with Windows and the tray pin keep working. If anything goes wrong, the old version stays and it offers the download page instead.
 
 ## Compatibility
@@ -73,6 +75,7 @@ Project layout:
 | `src/drain.*` | "Time left" estimate |
 | `src/settings.*` | Settings in the registry |
 | `src/update.*` | Check for updates and self-update |
+| `src/autostart.*` | Start with Windows (sign-in task) |
 | `src/resource.h` | The version number (change it only here) |
 | `res/` | App icon, manifest and version info (`app.rc`) |
 | `build.cmd` | Builds the exe |
@@ -80,7 +83,7 @@ Project layout:
 
 Every push and pull request is also built on GitHub Actions ([`build.yml`](.github/workflows/build.yml)); the exe is kept as a build artifact. Publishing a release builds the exe from its tag and attaches it automatically.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp`. `MouseBattery.exe --check-update` writes the update check's result to `update.log`.
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp`. `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
 
 ## License
 

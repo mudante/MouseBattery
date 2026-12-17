@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "autostart.h"
 #include "drain.h"
 #include "hidpp.h"
 #include "icons.h"
@@ -57,9 +58,6 @@ enum MenuId : UINT
     ID_WARN_BASE = 200, // ID_WARN_BASE + percent (0 = off)
 };
 
-constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-constexpr wchar_t kRunValue[] = L"MouseBattery";
-
 struct App
 {
     HWND hwnd = nullptr;
@@ -100,34 +98,14 @@ std::wstring ExeDir()
     return p.substr(0, p.find_last_of(L'\\') + 1);
 }
 
-std::wstring AutostartCommand()
-{
-    return L"\"" + ExePath() + L"\"";
-}
-
-// Enabled only if the startup entry launches *this* exe. An entry left behind by an
-// older copy elsewhere shows as unchecked, and ticking it repoints it here.
-bool IsAutostartEnabled()
-{
-    wchar_t value[MAX_PATH * 2];
-    DWORD size = sizeof(value);
-    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, value, &size) != ERROR_SUCCESS)
-        return false;
-    return _wcsicmp(value, AutostartCommand().c_str()) == 0;
-}
-
+// Checked only if the startup entry launches *this* exe. An entry left behind by an
+// older copy elsewhere shows as unchecked, and ticking it points it here.
 void ToggleAutostart()
 {
-    if (IsAutostartEnabled())
-    {
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
-    }
-    else
-    {
-        std::wstring cmd = AutostartCommand();
-        RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, cmd.c_str(),
-                        static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
-    }
+    bool on = !autostart::IsEnabled();
+    if (!autostart::SetEnabled(on))
+        MessageBoxW(g.hwnd, L"Couldn't turn on Start with Windows.", L"MouseBattery",
+                    MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
 }
 
 // ---------- text ----------
@@ -419,7 +397,7 @@ void ShowMenu(int x, int y)
     CheckMenuRadioItem(style, ID_STYLE_BATTERY, ID_STYLE_NUMBER, current, MF_BYCOMMAND);
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(style), L"Icon style");
 
-    AppendMenuW(m, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
+    AppendMenuW(m, MF_STRING | (autostart::IsEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     // Whether the icon sits next to the clock or under the ^ arrow is the user's choice in
     // Windows Settings; apps can't set it, so this opens that page.
     AppendMenuW(m, MF_STRING, ID_TRAY_SETTINGS, L"Show next to the clock…");
@@ -603,8 +581,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool probe = false, receiversOnly = false, preview = false, checkUpdate = false, updated = false;
     int listenSeconds = 0;
+    const wchar_t* autostartArg = nullptr; // --autostart on|off|status
     for (int i = 1; i < argc; ++i)
     {
+        if (wcscmp(argv[i], L"--autostart") == 0)
+            autostartArg = (i + 1 < argc) ? argv[i + 1] : L"status";
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
         if (wcscmp(argv[i], L"--preview") == 0) preview = true;
@@ -613,7 +594,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (wcscmp(argv[i], L"--listen") == 0)
             listenSeconds = (i + 1 < argc) ? (std::max)(1, _wtoi(argv[i + 1])) : 60;
     }
+    std::wstring autostartMode = autostartArg ? autostartArg : L"";
     LocalFree(argv);
+
+    if (!autostartMode.empty())
+    {
+        bool ok = true;
+        if (autostartMode == L"on") ok = autostart::SetEnabled(true);
+        if (autostartMode == L"off") ok = autostart::SetEnabled(false);
+        WriteUtf8File(ExeDir() + L"autostart.log", std::wstring(ok ? L"ok" : L"failed") + L"\r\nstate=" +
+                                                       autostart::Describe() + L"\r\n");
+        return ok ? 0 : 1;
+    }
 
     if (probe)
     {
@@ -652,6 +644,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         return 0;
     }
     if (updated) std::thread(CleanUpAfterUpdate).detach();
+    std::thread(autostart::MigrateToTask).detach(); // older versions used the slower Run entry
 
     g.drain.Load();
 
