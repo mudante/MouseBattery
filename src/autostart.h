@@ -8,7 +8,8 @@ namespace autostart
 // True if a sign-in task or Run entry launches *this* exe.
 bool IsEnabled();
 
-// Turns it on (task, else Run entry) or off. Only removes entries that point to this exe.
+// Turns it on (task, else Run entry) or off. Turning it on replaces the app's Run entry wherever
+// it points; turning it off only removes entries that point to this exe.
 // Returns false if it couldn't be turned on at all.
 bool SetEnabled(bool on);
 

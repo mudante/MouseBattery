@@ -47,6 +47,14 @@ void RemoveRunIfHere()
     if (RunPointsHere()) RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
 }
 
+// The entry is always named "MouseBattery", so it's ours even if it points to a copy elsewhere
+// (e.g. an older version in another folder). Removed when the task takes over, so that copy
+// doesn't also start at sign-in.
+void RemoveRunAnywhere()
+{
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
+}
+
 // ---------- Task Scheduler ----------
 
 struct Com
@@ -197,7 +205,7 @@ bool SetEnabled(bool on)
     }
     if (CreateTask())
     {
-        RemoveRunIfHere(); // the task replaces it
+        RemoveRunAnywhere(); // the task replaces it, wherever it pointed
         return true;
     }
     return SetRun();
