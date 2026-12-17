@@ -5,7 +5,7 @@
 // Semantic versioning: new features bump MINOR, fixes bump PATCH.
 #define MB_VERSION_MAJOR 2
 #define MB_VERSION_MINOR 3
-#define MB_VERSION_PATCH 0
+#define MB_VERSION_PATCH 1
 
 #define MB_STR2(x) #x
 #define MB_STR(x) MB_STR2(x)
