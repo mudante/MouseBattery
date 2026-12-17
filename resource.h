@@ -4,7 +4,7 @@
 // The app's version: change only these three numbers when releasing.
 // Semantic versioning: new features bump MINOR, fixes bump PATCH.
 #define MB_VERSION_MAJOR 2
-#define MB_VERSION_MINOR 1
+#define MB_VERSION_MINOR 2
 #define MB_VERSION_PATCH 0
 
 #define MB_STR2(x) #x

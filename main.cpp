@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,11 +15,13 @@
 #include <thread>
 #include <vector>
 
+#include "drain.h"
 #include "hidpp.h"
+#include "icons.h"
 #include "resource.h"
+#include "settings.h"
 
 #pragma comment(lib, "user32.lib")
-#pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
 
@@ -36,7 +37,19 @@ constexpr UINT kPollMs = 5 * 60'000;
 constexpr UINT kAfterPlugMs = 3'000;
 constexpr UINT kAfterWakeMs = 1'000;
 
-enum MenuId : UINT { ID_STATUS = 100, ID_REFRESH, ID_AUTOSTART, ID_QUIT };
+constexpr int kCriticalPercent = 5;
+constexpr int kWarningResetMargin = 5; // re-arm the warning once the level is this far above it
+
+enum MenuId : UINT
+{
+    ID_STATUS = 100,
+    ID_REFRESH,
+    ID_AUTOSTART,
+    ID_QUIT,
+    ID_STYLE_BATTERY,
+    ID_STYLE_NUMBER,
+    ID_WARN_BASE = 200, // ID_WARN_BASE + percent (0 = off)
+};
 
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = L"MouseBattery";
@@ -55,10 +68,13 @@ struct App
     std::optional<BatteryReading> shown;
     std::wstring text;
 
+    DrainTracker drain;
+    int warned = 0; // 0 = none this discharge, 1 = low warning shown, 2 = critical shown
+
     std::unique_ptr<Listener> listener;
 } g;
 
-// ---------- settings ----------
+// ---------- system settings ----------
 
 bool TaskbarIsLight()
 {
@@ -77,6 +93,12 @@ std::wstring ExePath()
         if (n < p.size()) { p.resize(n); return p; }
         p.resize(p.size() * 2);
     }
+}
+
+std::wstring ExeDir()
+{
+    std::wstring p = ExePath();
+    return p.substr(0, p.find_last_of(L'\\') + 1);
 }
 
 std::wstring AutostartCommand()
@@ -109,64 +131,16 @@ void ToggleAutostart()
     }
 }
 
-// ---------- icon ----------
+// ---------- text ----------
 
-// Battery glyph drawn straight into a 32-bit DIB, laid out on a 16x16 grid and scaled.
-HICON DrawBatteryIcon(const BatteryReading* r)
+// "About 31 h of use left", "About 4 days of use left", ...
+std::wstring TimeLeftText(double hours)
 {
-    const int size = (std::max)(16, GetSystemMetrics(SM_CXSMICON));
-
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = size;
-    bi.bmiHeader.biHeight = -size; // top-down
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    HDC screen = GetDC(nullptr);
-    HBITMAP color = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    ReleaseDC(nullptr, screen);
-    if (!color) return nullptr;
-
-    auto* px = static_cast<uint32_t*>(bits);
-    std::fill(px, px + size * size, 0u);
-
-    auto P = [size](double v) { return static_cast<int>(std::lround(v * size / 16.0)); };
-    auto Fill = [&](int l, int t, int rgt, int b, uint32_t argb) {
-        for (int y = (std::max)(t, 0); y < (std::min)(b, size); ++y)
-            for (int x = (std::max)(l, 0); x < (std::min)(rgt, size); ++x)
-                px[y * size + x] = argb;
-    };
-
-    const uint32_t outline = !r ? 0xFF8C8C8C : TaskbarIsLight() ? 0xFF1E1E1E : 0xFFFFFFFF;
-    Fill(0, P(3), P(14), P(13), outline);      // body
-    Fill(P(14), P(6), P(16), P(10), outline);  // nub
-    Fill(P(1), P(4), P(13), P(12), 0);         // hollow inside
-
-    if (r)
-    {
-        const uint32_t fill = r->charging || r->full ? 0xFF46A0FF
-                            : r->percent <= 15       ? 0xFFEB3C3C
-                            : r->percent <= 35       ? 0xFFF5AA1E
-                                                     : 0xFF3CC85A;
-        const int l = P(2), t = P(5), rgt = P(12), b = P(11);
-        const int pct = std::clamp(r->percent, 0, 100);
-        int w = static_cast<int>(std::lround((rgt - l) * pct / 100.0));
-        if (pct > 0) w = (std::max)(w, 1);
-        Fill(l, t, l + w, b, fill);
-    }
-
-    // All-zero AND mask; transparency comes from the alpha channel.
-    std::vector<BYTE> zeros(((size + 15) / 16) * 2 * size, 0);
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, zeros.data());
-
-    ICONINFO ii{TRUE, 0, 0, mask, color};
-    HICON icon = CreateIconIndirect(&ii);
-    DeleteObject(mask);
-    DeleteObject(color);
-    return icon;
+    wchar_t buf[64];
+    if (hours < 1) return L"Less than 1 h of use left";
+    if (hours < 48) swprintf_s(buf, L"About %d h of use left", static_cast<int>(std::lround(hours)));
+    else swprintf_s(buf, L"About %d days of use left", static_cast<int>(std::lround(hours / 24)));
+    return buf;
 }
 
 // ---------- tray ----------
@@ -188,12 +162,31 @@ void SetDisplay(const std::optional<BatteryReading>& r, const std::wstring& text
     g.shown = r;
     g.text = text;
 
+    const int size = (std::max)(16, GetSystemMetrics(SM_CXSMICON));
     HICON old = g.icon;
-    g.icon = DrawBatteryIcon(r ? &*r : nullptr);
+    g.icon = MakeTrayIcon(r ? &*r : nullptr, settings::GetIconStyle(), TaskbarIsLight(), size);
     g.nid.hIcon = g.icon;
     wcsncpy_s(g.nid.szTip, text.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &g.nid);
     if (old) DestroyIcon(old);
+}
+
+void Redraw()
+{
+    SetDisplay(g.shown, g.text);
+}
+
+// Windows notification from the tray icon (shown as a toast on Windows 10/11).
+void Notify(const std::wstring& title, const std::wstring& text)
+{
+    g.nid.uFlags |= NIF_INFO;
+    wcsncpy_s(g.nid.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(g.nid.szInfo, text.c_str(), _TRUNCATE);
+    g.nid.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+    Shell_NotifyIconW(NIM_MODIFY, &g.nid);
+    // Don't repeat it with the next icon update.
+    g.nid.uFlags &= ~NIF_INFO;
+    g.nid.szInfoTitle[0] = g.nid.szInfo[0] = L'\0';
 }
 
 void Show(const std::optional<BatteryReading>& r)
@@ -205,7 +198,10 @@ void Show(const std::optional<BatteryReading>& r)
         GetLocalTime(&g.lastSeen);
         const wchar_t* state = r->full ? L" (fully charged)" : r->charging ? L" (charging)" : L"";
         swprintf_s(buf, L"%s: %s%d%%%s", r->name.c_str(), r->estimated ? L"~" : L"", r->percent, state);
-        SetDisplay(r, buf);
+        std::wstring text = buf;
+        if (!r->charging && !r->full)
+            if (auto hours = g.drain.HoursLeft(r->percent)) text += L"\n" + TimeLeftText(*hours);
+        SetDisplay(r, text);
     }
     else if (g.last)
     {
@@ -219,10 +215,51 @@ void Show(const std::optional<BatteryReading>& r)
     }
 }
 
+// Low-battery warnings: once at the chosen level and once at 5%, per discharge.
+void CheckLowBattery(const BatteryReading& r)
+{
+    const int threshold = settings::LowWarningPercent();
+    if (r.charging || r.full || threshold == 0 || r.percent > threshold + kWarningResetMargin)
+    {
+        g.warned = 0;
+        if (threshold == 0 || r.charging || r.full) return;
+    }
+
+    std::wstring hint = L"Charge it soon.";
+    if (auto hours = g.drain.HoursLeft(r.percent)) hint = TimeLeftText(*hours) + L".";
+
+    if (g.warned < 2 && r.percent <= kCriticalPercent && threshold > kCriticalPercent)
+    {
+        g.warned = 2;
+        Notify(L"Mouse battery almost empty",
+               r.name + L" is at " + std::to_wstring(r.percent) + L"%. Charge it now.");
+    }
+    else if (g.warned < 1 && r.percent <= threshold)
+    {
+        g.warned = 1;
+        Notify(L"Mouse battery low", r.name + L" is at " + std::to_wstring(r.percent) + L"%. " + hint);
+    }
+}
+
+// Every new reading, polled or announced by the mouse, goes through here.
+void OnBattery(const std::optional<BatteryReading>& r)
+{
+    if (r)
+    {
+        g.drain.OnReading(r->percent, r->charging || r->full);
+        CheckLowBattery(*r);
+    }
+    else
+    {
+        g.drain.OnDisconnected();
+    }
+    Show(r);
+}
+
 void OnReading(const std::optional<BatteryReading>& r)
 {
     g.refreshing = false;
-    Show(r);
+    OnBattery(r);
 }
 
 void OnHidppEvent(const HidppEvent& e)
@@ -235,10 +272,10 @@ void OnHidppEvent(const HidppEvent& e)
         break;
     case HidppEvent::Disconnected:
         // Asleep or switched off: grey icon right away, keeping the last known level in the tooltip.
-        if (!g.refreshing) Show(std::nullopt);
+        if (!g.refreshing) OnBattery(std::nullopt);
         break;
     case HidppEvent::Battery:
-        Show(e.reading);
+        OnBattery(e.reading);
         SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // fresh data: restart the fallback countdown
         break;
     }
@@ -260,13 +297,40 @@ void Refresh()
 
 void ShowMenu(int x, int y)
 {
-    std::wstring status = g.text;
-    std::replace(status.begin(), status.end(), L'\n', L' ');
-
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING | MF_GRAYED, ID_STATUS, status.c_str());
+
+    // One greyed line per tooltip line (status, time left / last seen).
+    size_t start = 0;
+    for (;;)
+    {
+        size_t nl = g.text.find(L'\n', start);
+        std::wstring line = g.text.substr(start, nl == std::wstring::npos ? std::wstring::npos : nl - start);
+        AppendMenuW(m, MF_STRING | MF_GRAYED, ID_STATUS, line.c_str());
+        if (nl == std::wstring::npos) break;
+        start = nl + 1;
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_REFRESH, L"Refresh now");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+    HMENU warn = CreatePopupMenu();
+    const int threshold = settings::LowWarningPercent();
+    for (int p : settings::kWarningChoices)
+    {
+        std::wstring label = p == 0 ? L"Off" : L"At " + std::to_wstring(p) + L"%";
+        AppendMenuW(warn, MF_STRING, ID_WARN_BASE + p, label.c_str());
+        if (p == threshold)
+            CheckMenuRadioItem(warn, ID_WARN_BASE + p, ID_WARN_BASE + p, ID_WARN_BASE + p, MF_BYCOMMAND);
+    }
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(warn), L"Low battery warning");
+
+    HMENU style = CreatePopupMenu();
+    AppendMenuW(style, MF_STRING, ID_STYLE_BATTERY, L"Battery");
+    AppendMenuW(style, MF_STRING, ID_STYLE_NUMBER, L"Number");
+    UINT current = settings::GetIconStyle() == settings::IconStyle::Number ? ID_STYLE_NUMBER : ID_STYLE_BATTERY;
+    CheckMenuRadioItem(style, ID_STYLE_BATTERY, ID_STYLE_NUMBER, current, MF_BYCOMMAND);
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(style), L"Icon style");
+
     AppendMenuW(m, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit");
@@ -274,11 +338,20 @@ void ShowMenu(int x, int y)
     SetForegroundWindow(g.hwnd); // so the menu closes when clicking elsewhere
     UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, x, y, 0, g.hwnd, nullptr);
     PostMessageW(g.hwnd, WM_NULL, 0, 0);
-    DestroyMenu(m);
+    DestroyMenu(m); // also destroys the submenus
 
+    if (cmd >= ID_WARN_BASE && cmd <= ID_WARN_BASE + 100)
+    {
+        settings::SetLowWarningPercent(static_cast<int>(cmd - ID_WARN_BASE));
+        g.warned = 0;
+        if (g.shown) CheckLowBattery(*g.shown); // warn right away if already below the new level
+        return;
+    }
     switch (cmd)
     {
     case ID_REFRESH: Refresh(); break;
+    case ID_STYLE_BATTERY: settings::SetIconStyle(settings::IconStyle::Battery); Redraw(); break;
+    case ID_STYLE_NUMBER: settings::SetIconStyle(settings::IconStyle::Number); Redraw(); break;
     case ID_AUTOSTART: ToggleAutostart(); break;
     case ID_QUIT: DestroyWindow(g.hwnd); break;
     }
@@ -327,8 +400,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_SETTINGCHANGE:
         // Light/dark taskbar switch: redraw so the outline stays visible.
-        if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0)
-            SetDisplay(g.shown, g.text);
+        if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) Redraw();
         return 0;
 
     case WM_DESTROY:
@@ -342,7 +414,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         // Explorer restarted: put the icon back.
         AddTrayIcon();
-        SetDisplay(g.shown, g.text);
+        Redraw();
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -377,17 +449,13 @@ void RunProbe(bool receiversOnly)
     {
         log += L"RESULT: no reading\r\n";
     }
-
-    std::wstring path = ExePath();
-    path = path.substr(0, path.find_last_of(L'\\') + 1) + L"probe.log";
-    WriteUtf8File(path, log);
+    WriteUtf8File(ExeDir() + L"probe.log", log);
 }
 
 // Logs listener events with timestamps to listen.log next to the exe for `seconds`.
 void RunListen(int seconds)
 {
-    std::wstring path = ExePath();
-    path = path.substr(0, path.find_last_of(L'\\') + 1) + L"listen.log";
+    const std::wstring path = ExeDir() + L"listen.log";
 
     std::mutex m;
     std::wstring log;
@@ -416,12 +484,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool probe = false, receiversOnly = false;
+    bool probe = false, receiversOnly = false, preview = false;
     int listenSeconds = 0;
     for (int i = 1; i < argc; ++i)
     {
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
+        if (wcscmp(argv[i], L"--preview") == 0) preview = true;
         if (wcscmp(argv[i], L"--listen") == 0)
             listenSeconds = (i + 1 < argc) ? (std::max)(1, _wtoi(argv[i + 1])) : 60;
     }
@@ -437,10 +506,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         RunListen(listenSeconds);
         return 0;
     }
+    if (preview)
+    {
+        WriteIconPreview(ExeDir() + L"preview.bmp", (std::max)(16, GetSystemMetrics(SM_CXSMICON)));
+        return 0;
+    }
 
     // Single instance (same name as v1, so the two can't run at the same time).
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"MouseBatteryTray-single-instance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+
+    g.drain.Load();
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = WndProc;
