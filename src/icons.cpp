@@ -40,14 +40,23 @@ void RenderBattery(Pixels& px, int size, const BatteryReading* r, bool light)
                 px[y * size + x] = argb;
     };
 
+    // Only the outer edges are scaled. The outline and the gap before the fill are one width,
+    // applied to every side, so the icon stays symmetric at any size (rounding each edge
+    // separately made the left gap wider than the right one at 125 % scaling).
+    const int unit = (std::max)(1, P(1));
+    const int top = P(3), bottom = P(13), bodyRight = P(14);
+    int nubHeight = P(4);
+    if ((bottom - top - nubHeight) % 2) ++nubHeight; // same parity as the body, so it's centred
+    const int nubTop = top + (bottom - top - nubHeight) / 2;
+
     const uint32_t outline = !r ? kUnknown : light ? 0xFF1E1E1E : 0xFFFFFFFF;
-    Fill(0, P(3), P(14), P(13), outline);     // body
-    Fill(P(14), P(6), P(16), P(10), outline); // nub
-    Fill(P(1), P(4), P(13), P(12), 0);        // hollow inside
+    Fill(0, top, bodyRight, bottom, outline);                                // body
+    Fill(bodyRight, nubTop, size, nubTop + nubHeight, outline);              // nub
+    Fill(unit, top + unit, bodyRight - unit, bottom - unit, 0);              // hollow inside
 
     if (!r) return;
 
-    const int l = P(2), t = P(5), rgt = P(12), b = P(11);
+    const int l = 2 * unit, t = top + 2 * unit, rgt = bodyRight - 2 * unit, b = bottom - 2 * unit;
     const int pct = std::clamp(r->percent, 0, 100);
     int w = static_cast<int>(std::lround((rgt - l) * pct / 100.0));
     if (pct > 0) w = (std::max)(w, 1);

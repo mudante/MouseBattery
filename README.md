@@ -83,7 +83,7 @@ Project layout:
 
 Every push and pull request is also built on GitHub Actions ([`build.yml`](.github/workflows/build.yml)); the exe is kept as a build artifact. Publishing a release builds the exe from its tag and attaches it automatically.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp`. `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp` (add a size such as `--preview 24` to render another display scaling). `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
 
 ## License
 
