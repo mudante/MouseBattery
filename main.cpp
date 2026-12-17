@@ -53,6 +53,7 @@ enum MenuId : UINT
     ID_STYLE_BATTERY,
     ID_STYLE_NUMBER,
     ID_CHECK_UPDATE,
+    ID_TRAY_SETTINGS,
     ID_WARN_BASE = 200, // ID_WARN_BASE + percent (0 = off)
 };
 
@@ -419,6 +420,9 @@ void ShowMenu(int x, int y)
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(style), L"Icon style");
 
     AppendMenuW(m, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
+    // Whether the icon sits next to the clock or under the ^ arrow is the user's choice in
+    // Windows Settings; apps can't set it, so this opens that page.
+    AppendMenuW(m, MF_STRING, ID_TRAY_SETTINGS, L"Show next to the clock…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g.checkingUpdate ? MF_GRAYED : 0), ID_CHECK_UPDATE,
                 g.installing       ? L"Updating…"
@@ -445,6 +449,13 @@ void ShowMenu(int x, int y)
     case ID_STYLE_NUMBER: settings::SetIconStyle(settings::IconStyle::Number); Redraw(); break;
     case ID_AUTOSTART: ToggleAutostart(); break;
     case ID_CHECK_UPDATE: StartUpdateCheck(); break;
+    case ID_TRAY_SETTINGS:
+        MessageBoxW(g.hwnd,
+                    L"Windows decides which icons sit next to the clock.\n\nIn the Settings page that opens, expand "
+                    L"\"Other system tray icons\" and switch MouseBattery on (or off to move it under the ^ arrow).",
+                    L"MouseBattery", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+        ShellExecuteW(nullptr, L"open", L"ms-settings:taskbar", nullptr, nullptr, SW_SHOWNORMAL);
+        break;
     case ID_QUIT: DestroyWindow(g.hwnd); break;
     }
 }

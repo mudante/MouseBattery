@@ -29,7 +29,7 @@ Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
 
-Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, **Check for updates…** and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
+Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, **Show next to the clock…** (opens the Windows setting that moves the icon out from under the `^` arrow), **Check for updates…** and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
 
 Settings are stored per user under `HKCU\Software\MouseBattery`.
 
