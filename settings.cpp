@@ -1,0 +1,62 @@
+#include <windows.h>
+
+#include "settings.h"
+
+#pragma comment(lib, "advapi32.lib")
+
+namespace
+{
+constexpr wchar_t kKey[] = L"Software\\MouseBattery";
+
+DWORD GetDword(const wchar_t* name, DWORD fallback)
+{
+    DWORD v = 0, size = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, kKey, name, RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS
+               ? v
+               : fallback;
+}
+
+void SetDword(const wchar_t* name, DWORD v)
+{
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, name, REG_DWORD, &v, sizeof(v));
+}
+} // namespace
+
+namespace settings
+{
+int LowWarningPercent()
+{
+    // The menu offers kWarningChoices; any 0-100 value set in the registry is honoured too.
+    DWORD v = GetDword(L"LowWarningPercent", kDefaultWarningPercent);
+    return v <= 100 ? static_cast<int>(v) : kDefaultWarningPercent;
+}
+
+void SetLowWarningPercent(int percent)
+{
+    SetDword(L"LowWarningPercent", static_cast<DWORD>(percent));
+}
+
+IconStyle GetIconStyle()
+{
+    return GetDword(L"IconStyle", 0) == 1 ? IconStyle::Number : IconStyle::Battery;
+}
+
+void SetIconStyle(IconStyle style)
+{
+    SetDword(L"IconStyle", static_cast<DWORD>(style));
+}
+
+uint64_t GetQword(const wchar_t* name, uint64_t fallback)
+{
+    uint64_t v = 0;
+    DWORD size = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, kKey, name, RRF_RT_REG_QWORD, nullptr, &v, &size) == ERROR_SUCCESS
+               ? v
+               : fallback;
+}
+
+void SetQword(const wchar_t* name, uint64_t value)
+{
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, name, REG_QWORD, &value, sizeof(value));
+}
+} // namespace settings

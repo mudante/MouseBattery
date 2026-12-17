@@ -12,7 +12,7 @@ call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 
 if not exist build mkdir build
 rc /nologo /fo build\app.res app.rc || exit /b 1
-cl /nologo /std:c++20 /O1 /MT /EHsc /W4 /permissive- /DUNICODE /D_UNICODE /DNOMINMAX ^
-   /Fobuild\ /Febuild\MouseBattery.exe main.cpp hidpp.cpp build\app.res ^
+cl /nologo /utf-8 /std:c++20 /O1 /MT /EHsc /W4 /permissive- /DUNICODE /D_UNICODE /DNOMINMAX ^
+   /Fobuild\ /Febuild\MouseBattery.exe *.cpp build\app.res ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /OPT:REF /OPT:ICF || exit /b 1
 echo Built build\MouseBattery.exe

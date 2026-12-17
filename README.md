@@ -2,15 +2,23 @@
 
 A tiny Windows tray app that shows the battery level of your Logitech wireless mouse — no G Hub required.
 
-The tray icon is a small battery whose fill drops as the charge goes down. Hover over it to see the exact percentage.
+The tray icon is a small battery whose fill drops as the charge goes down. Hover over it to see the exact percentage and roughly how many hours of use are left.
 
 | Icon | Meaning |
 |---|---|
 | Green fill | above 35 % |
 | Orange fill | 16 – 35 % |
 | Red fill | 15 % or less |
-| Blue fill | charging |
+| Blue fill with a lightning bolt | charging |
 | Empty grey outline | mouse asleep, off, or not found |
+
+Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a coloured square showing the percentage.
+
+## Features
+
+- **Low-battery warning:** a Windows notification when the battery drops to 20 % (change it or turn it off under **Low battery warning** in the menu), and a last one at 5 %. Each fires once per discharge. Do Not Disturb holds them back.
+- **Time left:** after about 2 hours of use and a 3 % drop, the tooltip estimates how long the battery will last. Only time the mouse is actually awake counts, so leaving it asleep overnight doesn't skew it. It resets when you charge.
+- **Instant updates:** the icon changes as soon as the mouse wakes up, goes to sleep, reports a new level, or a receiver or cable is plugged in or out.
 
 ## Download & use
 
@@ -19,7 +27,9 @@ The tray icon is a small battery whose fill drops as the charge goes down. Hover
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
 
-Right-click the icon for **Refresh now**, **Start with Windows**, and **Quit**. Left-click refreshes too. The icon updates on its own as soon as the mouse wakes up, goes to sleep or reports a new battery level, and when a receiver or cable is plugged in or out. As a fallback it also checks every 5 minutes.
+Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
+
+Settings are stored per user under `HKCU\Software\MouseBattery`.
 
 ## Compatibility
 
@@ -49,4 +59,4 @@ Then:
 
 Output: `build\MouseBattery.exe`.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`.
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp`.
