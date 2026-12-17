@@ -20,6 +20,7 @@
 #include "icons.h"
 #include "resource.h"
 #include "settings.h"
+#include "update.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -30,6 +31,7 @@ namespace
 constexpr UINT WM_TRAY = WM_APP + 1;
 constexpr UINT WM_READING = WM_APP + 2;
 constexpr UINT WM_HIDPP_EVENT = WM_APP + 3;
+constexpr UINT WM_UPDATE_RESULT = WM_APP + 4;
 constexpr UINT_PTR TIMER_POLL = 1;
 constexpr UINT_PTR TIMER_SOON = 2;
 // The listener delivers wake-ups and battery changes as they happen; polling is only a fallback.
@@ -48,6 +50,7 @@ enum MenuId : UINT
     ID_QUIT,
     ID_STYLE_BATTERY,
     ID_STYLE_NUMBER,
+    ID_CHECK_UPDATE,
     ID_WARN_BASE = 200, // ID_WARN_BASE + percent (0 = off)
 };
 
@@ -70,6 +73,7 @@ struct App
 
     DrainTracker drain;
     int warned = 0; // 0 = none this discharge, 1 = low warning shown, 2 = critical shown
+    bool checkingUpdate = false;
 
     std::unique_ptr<Listener> listener;
 } g;
@@ -295,6 +299,40 @@ void Refresh()
     }).detach();
 }
 
+void StartUpdateCheck()
+{
+    if (g.checkingUpdate) return;
+    g.checkingUpdate = true;
+    HWND hwnd = g.hwnd;
+    std::thread([hwnd] {
+        auto* result = new UpdateCheck(CheckForUpdate());
+        if (!PostMessageW(hwnd, WM_UPDATE_RESULT, 0, reinterpret_cast<LPARAM>(result))) delete result;
+    }).detach();
+}
+
+void OnUpdateResult(const UpdateCheck& r)
+{
+    g.checkingUpdate = false;
+    const UINT flags = MB_SETFOREGROUND | MB_TOPMOST;
+    if (!r.ok)
+    {
+        MessageBoxW(g.hwnd, (L"Couldn't check for updates.\n\n" + r.error).c_str(), L"MouseBattery",
+                    flags | MB_OK | MB_ICONWARNING);
+    }
+    else if (r.newer)
+    {
+        std::wstring text = L"MouseBattery " + r.latest + L" is available (you have " + CurrentVersion() +
+                            L").\n\nOpen the download page?";
+        if (MessageBoxW(g.hwnd, text.c_str(), L"MouseBattery", flags | MB_YESNO | MB_ICONINFORMATION) == IDYES)
+            ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    else
+    {
+        MessageBoxW(g.hwnd, (L"You're up to date (version " + CurrentVersion() + L").").c_str(), L"MouseBattery",
+                    flags | MB_OK | MB_ICONINFORMATION);
+    }
+}
+
 void ShowMenu(int x, int y)
 {
     HMENU m = CreatePopupMenu();
@@ -333,6 +371,8 @@ void ShowMenu(int x, int y)
 
     AppendMenuW(m, MF_STRING | (IsAutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (g.checkingUpdate ? MF_GRAYED : 0), ID_CHECK_UPDATE,
+                g.checkingUpdate ? L"Checking for updates…" : L"Check for updates…");
     AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit");
 
     SetForegroundWindow(g.hwnd); // so the menu closes when clicking elsewhere
@@ -353,6 +393,7 @@ void ShowMenu(int x, int y)
     case ID_STYLE_BATTERY: settings::SetIconStyle(settings::IconStyle::Battery); Redraw(); break;
     case ID_STYLE_NUMBER: settings::SetIconStyle(settings::IconStyle::Number); Redraw(); break;
     case ID_AUTOSTART: ToggleAutostart(); break;
+    case ID_CHECK_UPDATE: StartUpdateCheck(); break;
     case ID_QUIT: DestroyWindow(g.hwnd); break;
     }
 }
@@ -381,6 +422,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         std::unique_ptr<HidppEvent> e(reinterpret_cast<HidppEvent*>(lp));
         OnHidppEvent(*e);
+        return 0;
+    }
+
+    case WM_UPDATE_RESULT:
+    {
+        std::unique_ptr<UpdateCheck> r(reinterpret_cast<UpdateCheck*>(lp));
+        OnUpdateResult(*r);
         return 0;
     }
 
@@ -484,13 +532,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool probe = false, receiversOnly = false, preview = false;
+    bool probe = false, receiversOnly = false, preview = false, checkUpdate = false;
     int listenSeconds = 0;
     for (int i = 1; i < argc; ++i)
     {
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
         if (wcscmp(argv[i], L"--preview") == 0) preview = true;
+        if (wcscmp(argv[i], L"--check-update") == 0) checkUpdate = true;
         if (wcscmp(argv[i], L"--listen") == 0)
             listenSeconds = (i + 1 < argc) ? (std::max)(1, _wtoi(argv[i + 1])) : 60;
     }
@@ -504,6 +553,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (listenSeconds)
     {
         RunListen(listenSeconds);
+        return 0;
+    }
+    if (checkUpdate)
+    {
+        UpdateCheck r = CheckForUpdate();
+        std::wstring log = L"current=" + CurrentVersion() + L"\r\n";
+        log += r.ok ? L"latest=" + r.latest + L"\r\nnewer=" + (r.newer ? L"yes" : L"no") + L"\r\n"
+                    : L"error=" + r.error + L"\r\n";
+        WriteUtf8File(ExeDir() + L"update.log", log);
         return 0;
     }
     if (preview)
