@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <dbt.h>
 #include <hidsdi.h>
+#include <shellscalingapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shcore.lib")
 
 namespace
 {
@@ -37,6 +39,8 @@ constexpr UINT WM_INSTALL_RESULT = WM_APP + 5;
 constexpr wchar_t kMutexName[] = L"MouseBatteryTray-single-instance";
 constexpr UINT_PTR TIMER_POLL = 1;
 constexpr UINT_PTR TIMER_SOON = 2;
+constexpr UINT_PTR TIMER_ICON_SIZE = 3; // re-check the icon size once a display change has settled
+constexpr UINT kIconSizeCheckMs = 1'000;
 // The listener delivers wake-ups and battery changes as they happen; polling is only a fallback.
 constexpr UINT kPollMs = 5 * 60'000;
 constexpr UINT kAfterPlugMs = 3'000;
@@ -64,6 +68,7 @@ struct App
     HWND hwnd = nullptr;
     NOTIFYICONDATAW nid{};
     HICON icon = nullptr;
+    int iconSize = 0; // pixel size the current icon was drawn at
     UINT taskbarCreated = 0;
     bool refreshing = false;
 
@@ -92,6 +97,17 @@ bool TaskbarIsLight()
     return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                         L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS &&
            v == 1;
+}
+
+// Size of a tray icon right now. The tray is on the primary monitor's taskbar. GetSystemMetrics()
+// keeps the scaling from sign-in, so after changing it in Settings the icon would be drawn at the
+// old size and stretched by Windows (blurry). Ask for the primary monitor's current scaling instead.
+int TrayIconSize()
+{
+    UINT dpiX = 0, dpiY = 0;
+    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (FAILED(GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) || dpiX == 0) dpiX = GetDpiForSystem();
+    return (std::max)(16, GetSystemMetricsForDpi(SM_CXSMICON, dpiX));
 }
 
 std::wstring ExeDir()
@@ -141,9 +157,9 @@ void SetDisplay(const std::optional<BatteryReading>& r, const std::wstring& text
     g.shown = r;
     g.text = text;
 
-    const int size = (std::max)(16, GetSystemMetrics(SM_CXSMICON));
+    g.iconSize = TrayIconSize();
     HICON old = g.icon;
-    g.icon = MakeTrayIcon(r ? &*r : nullptr, settings::GetIconStyle(), TaskbarIsLight(), size);
+    g.icon = MakeTrayIcon(r ? &*r : nullptr, settings::GetIconStyle(), TaskbarIsLight(), g.iconSize);
     g.nid.hIcon = g.icon;
     wcsncpy_s(g.nid.szTip, text.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &g.nid);
@@ -153,6 +169,12 @@ void SetDisplay(const std::optional<BatteryReading>& r, const std::wstring& text
 void Redraw()
 {
     SetDisplay(g.shown, g.text);
+}
+
+// Display scaling or layout may have changed: redraw if the tray icon size is different now.
+void CheckIconSize()
+{
+    if (TrayIconSize() != g.iconSize) Redraw();
 }
 
 // Windows notification from the tray icon (shown as a toast on Windows 10/11).
@@ -490,8 +512,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_TIMER:
+        if (wp == TIMER_ICON_SIZE)
+        {
+            KillTimer(hwnd, TIMER_ICON_SIZE);
+            CheckIconSize();
+            return 0;
+        }
         if (wp == TIMER_SOON) KillTimer(hwnd, TIMER_SOON);
         Refresh();
+        return 0;
+
+    case WM_DPICHANGED:
+    case WM_DISPLAYCHANGE:
+        // Scaling or resolution changed: check now, and again once Windows has settled.
+        CheckIconSize();
+        SetTimer(hwnd, TIMER_ICON_SIZE, kIconSizeCheckMs, nullptr);
         return 0;
 
     case WM_DEVICECHANGE:
@@ -530,6 +565,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SETTINGCHANGE:
         // Light/dark taskbar switch: redraw so the outline stays visible.
         if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) Redraw();
+        // Scaling changes also arrive here; check the size once things have settled.
+        SetTimer(hwnd, TIMER_ICON_SIZE, kIconSizeCheckMs, nullptr);
         return 0;
 
     case WM_DESTROY:
@@ -669,7 +706,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (preview)
     {
         WriteIconPreview(ExeDir() + L"preview.bmp",
-                         previewSize ? previewSize : (std::max)(16, GetSystemMetrics(SM_CXSMICON)));
+                         previewSize ? previewSize : TrayIconSize());
         return 0;
     }
 
