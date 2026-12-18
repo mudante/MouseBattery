@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "hidpp.h"
+#include "settings.h"
 
 #pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "hid.lib")
@@ -223,12 +224,20 @@ BYTE GetFeatureIndex(Device& d, BYTE dev, USHORT feature)
     return d.Request(dev, 0, 0, {static_cast<BYTE>(feature >> 8), static_cast<BYTE>(feature)})[0];
 }
 
-std::optional<std::wstring> TryGetName(Device& d, BYTE dev)
+// Name and device type, both from the DEVICE_NAME feature (functions 0-1: name, 2: type).
+struct Identity
 {
+    std::wstring name = L"Logitech mouse";
+    int kind = -1; // -1: unknown (feature missing or no answer)
+};
+
+Identity Identify(Device& d, BYTE dev)
+{
+    Identity id;
     try
     {
         BYTE idx = GetFeatureIndex(d, dev, kFeatDeviceName);
-        if (idx == 0) return std::nullopt;
+        if (idx == 0) return id;
         size_t len = d.Request(dev, idx, 0)[0];
         std::wstring name;
         while (name.size() < len)
@@ -241,14 +250,28 @@ std::optional<std::wstring> TryGetName(Device& d, BYTE dev)
                 name.push_back(static_cast<wchar_t>(b));
             }
         }
-        if (name.empty()) return std::nullopt;
-        return name;
+        if (!name.empty()) id.name = name;
+        try { id.kind = d.Request(dev, idx, 2)[0]; } catch (...) {} // older devices may lack it
     }
     catch (...)
     {
-        return std::nullopt;
     }
+    return id;
 }
+
+// 3 mouse, 4 trackpad, 5 trackball.
+bool IsPointing(int kind)
+{
+    return kind == 3 || kind == 4 || kind == 5;
+}
+
+// How suitable a reading is: pointing device > unknown type > anything else (keyboard, headset, ...).
+int Rank(int kind)
+{
+    return IsPointing(kind) ? 2 : kind < 0 ? 1 : 0;
+}
+
+constexpr wchar_t kPointingSeenValue[] = L"PointingDeviceSeen";
 
 // Li-Po discharge curve approximation (same points Solaar uses for HID++ voltage devices).
 int VoltageToPercent(int mv)
@@ -301,9 +324,15 @@ struct KnownDevice
 std::mutex gKnownMutex;
 std::optional<KnownDevice> gKnown;
 
-std::optional<BatteryReading> ReadFrom(Device& d, BYTE dev, const LogFn& log)
+struct Found
 {
-    std::wstring name = TryGetName(d, dev).value_or(L"Logitech mouse");
+    BatteryReading reading;
+    KnownDevice known;
+};
+
+std::optional<Found> ReadFrom(Device& d, BYTE dev, const LogFn& log)
+{
+    Identity id = Identify(d, dev);
 
     // Same order as before: unified battery, battery status, battery voltage.
     for (USHORT feature : {kFeatUnifiedBattery, kFeatBatteryStatus, kFeatBatteryVoltage})
@@ -313,11 +342,12 @@ std::optional<BatteryReading> ReadFrom(Device& d, BYTE dev, const LogFn& log)
 
         // Function 1 (get_status) for unified battery, function 0 for the other two.
         auto payload = d.Request(dev, idx, feature == kFeatUnifiedBattery ? 1 : 0);
-        {
-            std::lock_guard lock(gKnownMutex);
-            gKnown = KnownDevice{dev, idx, feature, name};
-        }
-        return Decode(feature, payload.data(), name);
+        BatteryReading reading = Decode(feature, payload.data(), id.name);
+        reading.kind = id.kind;
+        if (log)
+            log(L"    index " + std::to_wstring(dev) + L": " + id.name + L", type " + std::to_wstring(id.kind) +
+                L", " + std::to_wstring(reading.percent) + L"%");
+        return Found{reading, KnownDevice{dev, idx, feature, id.name}};
     }
     if (log) log(L"    index " + std::to_wstring(dev) + L": no battery feature");
     return std::nullopt;
@@ -334,6 +364,18 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
                      candidates.end());
 
     if (log) log(L"Found " + std::to_wstring(candidates.size()) + L" HID++ interface(s)");
+
+    // A pointing device wins at once. Otherwise keep the best other reading, used only if no
+    // mouse has ever answered here (then a keyboard's battery would be mistaken for the mouse's).
+    std::optional<Found> best;
+    auto choose = [&](const Found& f) {
+        {
+            std::lock_guard lock(gKnownMutex);
+            gKnown = f.known; // lets the listener recognise this device's events
+        }
+        if (IsPointing(f.reading.kind)) settings::SetQword(kPointingSeenValue, 1);
+        return f.reading;
+    };
 
     for (const auto& c : candidates)
     {
@@ -356,7 +398,11 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
         {
             try
             {
-                if (auto r = ReadFrom(d, idx, log)) return r;
+                if (auto f = ReadFrom(d, idx, log))
+                {
+                    if (IsPointing(f->reading.kind)) return choose(*f);
+                    if (!best || Rank(f->reading.kind) > Rank(best->reading.kind)) best = f;
+                }
             }
             catch (const std::exception& ex)
             {
@@ -364,7 +410,16 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
             }
         }
     }
-    return std::nullopt;
+
+    if (!best) return std::nullopt;
+    // Unknown type: could be an older mouse, so use it. A keyboard, headset etc. only if this PC
+    // has never had a mouse answer (otherwise the mouse is just asleep right now).
+    if (Rank(best->reading.kind) == 0 && settings::GetQword(kPointingSeenValue, 0) != 0)
+    {
+        if (log) log(L"  only non-mouse devices answered; the mouse is probably asleep");
+        return std::nullopt;
+    }
+    return choose(*best);
 }
 
 // ---------- listener ----------

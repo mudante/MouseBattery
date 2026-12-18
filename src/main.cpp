@@ -570,8 +570,8 @@ void RunProbe(bool receiversOnly)
     if (r)
     {
         wchar_t buf[256];
-        swprintf_s(buf, L"RESULT: name=%s percent=%d charging=%d full=%d estimated=%d voltage=%d\r\n",
-                   r->name.c_str(), r->percent, r->charging, r->full, r->estimated, r->voltageMv);
+        swprintf_s(buf, L"RESULT: name=%s type=%d percent=%d charging=%d full=%d estimated=%d voltage=%d\r\n",
+                   r->name.c_str(), r->kind, r->percent, r->charging, r->full, r->estimated, r->voltageMv);
         log += buf;
     }
     else
