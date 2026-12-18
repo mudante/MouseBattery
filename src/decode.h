@@ -21,3 +21,16 @@ BatteryReading Decode(uint16_t feature, const uint8_t* p, const std::wstring& na
 // DEVICE_NAME (0x0005) function 2 device type -> kind. -1 = no answer.
 DeviceKind KindFromType(int type);
 } // namespace hidpp
+
+// Pure decoding of a Windows.Gaming.Input battery report (no WinRT), so it can be unit tested.
+namespace xbox
+{
+// Windows.System.Power.BatteryStatus values.
+enum class Status { NotPresent = 0, Discharging = 1, Idle = 2, Charging = 3 };
+
+// remaining/full in mWh; -1 = not reported. Returns false if there's no usable battery level
+// (wired controller, no report, ...). Xbox controllers on AA batteries report only a few steps
+// (seen: 1000 of 1000 with fresh batteries, 100 of 1000 with old ones), so readings are marked
+// approximate and coarse.
+bool ToReading(Status status, int remainingMwh, int fullMwh, BatteryReading& out);
+} // namespace xbox

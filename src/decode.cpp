@@ -42,6 +42,7 @@ BatteryReading Decode(uint16_t feature, const uint8_t* p, const std::wstring& na
         {
             r.percent = (p[1] & 8) ? 100 : (p[1] & 4) ? 60 : (p[1] & 2) ? 20 : 5;
             r.estimated = true;
+            r.coarse = true;
         }
         break;
     case kFeatBatteryStatus: // GetBatteryLevelStatus / event
@@ -80,3 +81,19 @@ DeviceKind KindFromType(int type)
     }
 }
 } // namespace hidpp
+
+namespace xbox
+{
+bool ToReading(Status status, int remainingMwh, int fullMwh, BatteryReading& out)
+{
+    if (status == Status::NotPresent || remainingMwh < 0 || fullMwh <= 0) return false;
+    int percent = static_cast<int>(std::lround(100.0 * remainingMwh / fullMwh));
+    out.percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    out.charging = status == Status::Charging;
+    out.full = status == Status::Idle && out.percent >= 100; // charged, on the cable
+    out.estimated = true;
+    out.coarse = true;
+    out.kind = DeviceKind::Controller;
+    return true;
+}
+} // namespace xbox
