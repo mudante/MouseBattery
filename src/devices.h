@@ -21,9 +21,12 @@ struct DeviceInfo
 // All devices from all battery sources, and which one the tray shows. Pure logic (no Windows
 // calls, the caller passes the time), used only on the UI thread, so it needs no locking.
 //
-// Selection: "automatic" (the default) shows a mouse/trackball/trackpad if one is connected and
-// sticks with it while it stays connected; another kind of device only if no pointing device has
-// ever been seen. Choosing a device in the menu shows that one, also while it's asleep (grey).
+// Selection: "automatic" (the default) shows the mouse or controller in use: whichever was used
+// last (OnActivity), as long as it's connected. Keyboards, headsets etc. never take over that way,
+// as they're used alongside a mouse. Without recent use (e.g. right after start) it shows a
+// mouse/trackball/trackpad if one is connected and sticks with it while it stays connected;
+// another kind of device only if no pointing device has ever been seen. Choosing a device in the
+// menu shows that one, also while it's asleep (grey).
 class DeviceManager
 {
 public:
@@ -40,6 +43,9 @@ public:
     void ApplyScan(const std::wstring& prefix, const std::vector<BatteryReading>& found, uint64_t now);
     void OnReading(const BatteryReading& r, uint64_t now); // a device announced a new level
     void OnDisconnected(const std::wstring& id);           // a device went asleep or off
+    // Someone is using this device. Only mice/trackballs/trackpads and controllers count.
+    // Returns true if that changed what "automatic" shows.
+    bool OnActivity(const std::wstring& id);
 
     bool IsAutomatic() const { return selected_.empty(); }
     void SelectAutomatic();
@@ -63,5 +69,6 @@ private:
     std::vector<DeviceInfo> devices_; // in order of discovery
     std::wstring selected_;
     std::wstring autoPick_;
+    std::wstring lastUsed_; // from OnActivity; not remembered across restarts
     bool pointingSeen_ = false;
 };

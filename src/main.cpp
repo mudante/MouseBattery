@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "activity.h"
 #include "autostart.h"
 #include "devices.h"
 #include "drain.h"
@@ -63,7 +64,6 @@ enum MenuId : UINT
     ID_STYLE_BATTERY,
     ID_STYLE_NUMBER,
     ID_CHECK_UPDATE,
-    ID_TRAY_SETTINGS,
     ID_FORGET_DEVICES,
     ID_WARN_BASE = 200,   // ID_WARN_BASE + percent (0 = off)
     ID_DEVICE_AUTO = 400, // "Automatic"; the devices follow it: ID_DEVICE_AUTO + 1 + index
@@ -104,6 +104,10 @@ struct App
     DeviceManager devices;
     std::map<std::wstring, PerDevice> per; // by device id
     std::vector<std::shared_ptr<BatterySource>> sources;
+
+    ActivityFilter activity;                                   // which input device is in use
+    bool listeningForInput = false;                            // only while "Automatic" is selected
+    std::map<HANDLE, std::pair<USHORT, USHORT>> inputDevices;  // raw input handle -> vendor/product id
 
     bool checkingUpdate = false; // checking or installing; the menu item is greyed meanwhile
     bool installing = false;
@@ -282,6 +286,8 @@ void Show()
     }
 }
 
+void ListenForInput(bool on);
+
 // After any change to the devices: remember them and update the icon.
 void DevicesChanged()
 {
@@ -289,6 +295,7 @@ void DevicesChanged()
     settings::SetString(kSelectedValue, g.devices.SelectedSetting());
     settings::SetQword(kPointingSeenValue, g.devices.PointingSeen() ? 1 : 0);
     if (g.scannedOnce) Show();
+    ListenForInput(g.devices.IsAutomatic()); // only "Automatic" follows the device in use
 }
 
 // Low-battery warnings: once at the chosen level and once at 5%, per discharge, for every device
@@ -375,6 +382,64 @@ void OnSourceEvent(const SourceEvent& e)
         SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // fresh data: restart the fallback countdown
         break;
     }
+}
+
+// ---------- last used device ----------
+
+// Vendor/product id of a raw input device, from its path (\\?\HID#VID_046D&PID_C547&...).
+std::pair<USHORT, USHORT> InputDeviceIds(HANDLE device)
+{
+    auto it = g.inputDevices.find(device);
+    if (it != g.inputDevices.end()) return it->second;
+    wchar_t name[512] = L"";
+    UINT len = 512;
+    std::pair<USHORT, USHORT> ids{};
+    if (GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, name, &len) != static_cast<UINT>(-1))
+    {
+        std::wstring up = name;
+        for (auto& c : up) c = static_cast<wchar_t>(towupper(c));
+        size_t v = up.find(L"VID_"), p = up.find(L"PID_");
+        if (v != std::wstring::npos && p != std::wstring::npos)
+            ids = {static_cast<USHORT>(wcstoul(up.substr(v + 4, 4).c_str(), nullptr, 16)),
+                   static_cast<USHORT>(wcstoul(up.substr(p + 4, 4).c_str(), nullptr, 16))};
+    }
+    return g.inputDevices[device] = ids;
+}
+
+// Mouse or controller input (also while a game has the focus). Only which device it came from is
+// looked at, never what was pressed or where the pointer went.
+void OnRawInput(HRAWINPUT input)
+{
+    RAWINPUTHEADER hdr{};
+    UINT size = sizeof(hdr);
+    if (GetRawInputData(input, RID_HEADER, &hdr, &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) return;
+    if (!g.activity.OnInput(reinterpret_cast<uintptr_t>(hdr.hDevice), GetTickCount64())) return;
+
+    // Another device is in use now: if it's one of ours, "Automatic" follows it.
+    auto [vid, pid] = InputDeviceIds(hdr.hDevice);
+    for (const auto& s : g.sources)
+    {
+        std::wstring id = vid ? s->IdForInput(vid, pid) : L"";
+        if (id.empty()) continue;
+        if (g.devices.OnActivity(id)) DevicesChanged();
+        return;
+    }
+    // Not a device we know (yet, e.g. right after start): try again with its next burst.
+    g.activity.Forget();
+}
+
+void ListenForInput(bool on)
+{
+    if (on == g.listeningForInput) return;
+    g.listeningForInput = on;
+    if (on) g.activity.Forget(); // the device in use now takes over with its next burst
+    // Mice, joysticks and gamepads; INPUTSINK = also while another app has the focus.
+    RAWINPUTDEVICE rid[3] = {
+        {0x01, 0x02, static_cast<DWORD>(on ? RIDEV_INPUTSINK : RIDEV_REMOVE), on ? g.hwnd : nullptr},
+        {0x01, 0x04, static_cast<DWORD>(on ? RIDEV_INPUTSINK : RIDEV_REMOVE), on ? g.hwnd : nullptr},
+        {0x01, 0x05, static_cast<DWORD>(on ? RIDEV_INPUTSINK : RIDEV_REMOVE), on ? g.hwnd : nullptr},
+    };
+    RegisterRawInputDevices(rid, 3, sizeof(RAWINPUTDEVICE));
 }
 
 // The PC woke up (or its screen came back on): device handles from before may be dead and the
@@ -584,9 +649,6 @@ void ShowMenu(int x, int y)
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(style), L"Icon style");
 
     AppendMenuW(m, MF_STRING | (autostart::IsEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
-    // Whether the icon sits next to the clock or under the ^ arrow is the user's choice in
-    // Windows Settings; apps can't set it, so this opens that page.
-    AppendMenuW(m, MF_STRING, ID_TRAY_SETTINGS, L"Show next to the clock…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g.checkingUpdate ? MF_GRAYED : 0), ID_CHECK_UPDATE,
                 g.installing       ? L"Updating…"
@@ -630,13 +692,6 @@ void ShowMenu(int x, int y)
     case ID_STYLE_NUMBER: settings::SetIconStyle(settings::IconStyle::Number); Redraw(); break;
     case ID_AUTOSTART: ToggleAutostart(); break;
     case ID_CHECK_UPDATE: StartUpdateCheck(); break;
-    case ID_TRAY_SETTINGS:
-        MessageBoxW(g.hwnd,
-                    L"Windows decides which icons sit next to the clock.\n\nIn the Settings page that opens, expand "
-                    L"\"Other system tray icons\" and switch MouseBattery on (or off to move it under the ^ arrow).",
-                    L"MouseBattery", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
-        ShellExecuteW(nullptr, L"open", L"ms-settings:taskbar", nullptr, nullptr, SW_SHOWNORMAL);
-        break;
     case ID_QUIT: DestroyWindow(g.hwnd); break;
     }
 }
@@ -660,6 +715,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         OnScanResult(*r);
         return 0;
     }
+
+    case WM_INPUT:
+        OnRawInput(reinterpret_cast<HRAWINPUT>(lp));
+        return DefWindowProcW(hwnd, msg, wp, lp); // frees the input
 
     case WM_SOURCE_EVENT:
     {
@@ -706,6 +765,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             SetTimer(hwnd, TIMER_SOON, kAfterPlugMs, nullptr);
             for (auto& s : g.sources) s->Rescan();
+            g.inputDevices.clear(); // raw input handles may be reused for other devices
         }
         return TRUE;
 
@@ -741,6 +801,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
+        ListenForInput(false);
         g.sources.clear(); // stops their background threads (once no scan is using them)
         Shell_NotifyIconW(NIM_DELETE, &g.nid);
         PostQuitMessage(0);
@@ -805,6 +866,23 @@ void RunControllerProbe()
     WriteUtf8File(ExeDir() + L"controllers.log", log);
 }
 
+// --probe-input [seconds]: which mice/controllers send input while in the background, to input.log.
+void RunInputProbe(int seconds)
+{
+    const std::wstring path = ExeDir() + L"input.log";
+    std::wstring log;
+    ProbeInput(seconds, [&](const std::wstring& line) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t ts[16];
+        swprintf_s(ts, L"%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+        log += ts + line + L"\r\n";
+        WriteUtf8File(path, log); // rewrite each time so progress is visible while running
+    });
+    log += L"Done\r\n";
+    WriteUtf8File(path, log);
+}
+
 // Logs listener events with timestamps to listen.log next to the exe for `seconds`.
 void RunListen(int seconds)
 {
@@ -847,6 +925,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
          updated = false;
     int previewSize = 0; // --preview [size]: 0 = this display's tray icon size
     int listenSeconds = 0;
+    int inputSeconds = 0;
     const wchar_t* autostartArg = nullptr; // --autostart on|off|status
     for (int i = 1; i < argc; ++i)
     {
@@ -854,6 +933,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             autostartArg = (i + 1 < argc) ? argv[i + 1] : L"status";
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
         if (wcscmp(argv[i], L"--probe-controllers") == 0) probeControllers = true;
+        if (wcscmp(argv[i], L"--probe-input") == 0)
+            inputSeconds = (i + 1 < argc && _wtoi(argv[i + 1]) > 0) ? _wtoi(argv[i + 1]) : 30;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
         if (wcscmp(argv[i], L"--preview") == 0)
         {
@@ -886,6 +967,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (probeControllers)
     {
         RunControllerProbe();
+        return 0;
+    }
+    if (inputSeconds)
+    {
+        RunInputProbe(inputSeconds);
         return 0;
     }
     if (listenSeconds)
@@ -959,6 +1045,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.sources.push_back(MakeLogitechSource(post));
     g.sources.push_back(MakeXboxSource(post));
     Refresh();
+    ListenForInput(g.devices.IsAutomatic());
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)

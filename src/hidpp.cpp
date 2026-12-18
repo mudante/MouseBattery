@@ -631,6 +631,22 @@ public:
     std::vector<BatteryReading> Scan(const LogFn& log) override { return ScanLogitech(false, log); }
     void Rescan() override { listener_.Rescan(); }
 
+    // Input comes from the receiver (or the cable) as a whole: the device behind it is known only
+    // if it's the only one there (always so on Lightspeed). Keyboards aren't mice: skipped.
+    std::wstring IdForInput(unsigned short vid, unsigned short pid) const override
+    {
+        if (vid != kLogitechVid) return {};
+        std::wstring found;
+        std::lock_guard lock(gKnownMutex);
+        for (const auto& k : gKnown)
+        {
+            if (k.pid != pid || !(IsPointing(k.kind) || k.kind == DeviceKind::Unknown)) continue;
+            if (!found.empty() && found != k.id) return {}; // two devices on one receiver
+            found = k.id;
+        }
+        return found;
+    }
+
 private:
     Listener listener_;
 };

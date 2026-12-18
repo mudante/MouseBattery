@@ -150,8 +150,25 @@ bool DeviceManager::Eligible(const DeviceInfo& d) const
     return Rank(d) > 0 || !pointingSeen_;
 }
 
+bool DeviceManager::OnActivity(const std::wstring& id)
+{
+    const DeviceInfo* d = Find(id);
+    if (!d || !(IsPointing(d->kind) || d->kind == DeviceKind::Controller)) return false;
+    const std::wstring before = autoPick_;
+    lastUsed_ = id;
+    Pick();
+    return autoPick_ != before;
+}
+
 void DeviceManager::Pick()
 {
+    // The mouse or controller in use, while it's connected.
+    if (const DeviceInfo* used = Find(lastUsed_); used && used->reading)
+    {
+        autoPick_ = lastUsed_;
+        return;
+    }
+
     const DeviceInfo* current = Find(autoPick_);
 
     // Best connected device; stay with the current one if it's still connected and as suitable.

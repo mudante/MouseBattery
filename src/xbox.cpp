@@ -223,7 +223,29 @@ public:
 
     void Rescan() override { SetEvent(wake_); }
 
+    // Controllers send raw input under their own vendor/product id (e.g. 045E/0B12 on the
+    // Xbox Wireless Adapter). Two identical controllers can't be told apart: then nothing.
+    std::wstring IdForInput(unsigned short vid, unsigned short pid) const override
+    {
+        std::wstring found;
+        std::lock_guard lock(mutex_);
+        for (const auto& c : hardware_)
+        {
+            if (c.vid != vid || c.pid != pid) continue;
+            if (!found.empty() && found != c.id) return {};
+            found = c.id;
+        }
+        return found;
+    }
+
 private:
+    struct Hardware
+    {
+        unsigned short vid;
+        unsigned short pid;
+        std::wstring id;
+    };
+
     void Run()
     {
         try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
@@ -264,6 +286,7 @@ private:
     void Check()
     {
         std::vector<BatteryReading> now;
+        std::vector<Hardware> hardware;
         try
         {
             for (const auto& c : wgi::RawGameController::RawGameControllers())
@@ -279,7 +302,10 @@ private:
                 r.id = IdFor(c.NonRoamableId());
                 r.name = c.HardwareVendorId() == 0x045E ? std::wstring(L"Xbox Controller") : std::wstring(c.DisplayName());
                 if (std::none_of(now.begin(), now.end(), [&](const BatteryReading& e) { return e.id == r.id; }))
+                {
                     now.push_back(r);
+                    hardware.push_back({c.HardwareVendorId(), c.HardwareProductId(), r.id});
+                }
             }
         }
         catch (...)
@@ -292,6 +318,7 @@ private:
             std::lock_guard lock(mutex_);
             before = current_;
             current_ = now;
+            hardware_ = hardware;
         }
         for (const auto& r : now)
         {
@@ -313,8 +340,9 @@ private:
     HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE ready_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::vector<BatteryReading> current_;
+    std::vector<Hardware> hardware_;
     std::thread thread_; // last: starts after everything above is ready
 };
 } // namespace
