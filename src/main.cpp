@@ -1,4 +1,5 @@
-// MouseBattery: tray icon showing a Logitech mouse's battery level. Pure Win32.
+// MouseBattery: tray icon showing the battery level of a wireless mouse (or another device
+// picked in the menu). Pure Win32.
 
 #include <windows.h>
 #include <windowsx.h>
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -17,6 +19,7 @@
 #include <vector>
 
 #include "autostart.h"
+#include "devices.h"
 #include "drain.h"
 #include "hidpp.h"
 #include "icons.h"
@@ -32,8 +35,8 @@
 namespace
 {
 constexpr UINT WM_TRAY = WM_APP + 1;
-constexpr UINT WM_READING = WM_APP + 2;
-constexpr UINT WM_HIDPP_EVENT = WM_APP + 3;
+constexpr UINT WM_SCAN_RESULT = WM_APP + 2;
+constexpr UINT WM_SOURCE_EVENT = WM_APP + 3;
 constexpr UINT WM_UPDATE_RESULT = WM_APP + 4;
 constexpr UINT WM_INSTALL_RESULT = WM_APP + 5;
 constexpr wchar_t kMutexName[] = L"MouseBatteryTray-single-instance";
@@ -60,8 +63,26 @@ enum MenuId : UINT
     ID_STYLE_NUMBER,
     ID_CHECK_UPDATE,
     ID_TRAY_SETTINGS,
-    ID_WARN_BASE = 200, // ID_WARN_BASE + percent (0 = off)
+    ID_FORGET_DEVICES,
+    ID_WARN_BASE = 200,   // ID_WARN_BASE + percent (0 = off)
+    ID_DEVICE_AUTO = 300, // "Automatic"; the devices follow it: ID_DEVICE_AUTO + 1 + index
+    ID_DEVICE_LAST = 399,
 };
+
+// Registry values (under HKCU\Software\MouseBattery).
+constexpr wchar_t kDevicesValue[] = L"Devices";           // DeviceManager::SaveKnown()
+constexpr wchar_t kSelectedValue[] = L"SelectedDevice";   // empty = automatic
+constexpr wchar_t kPointingSeenValue[] = L"PointingDeviceSeen";
+
+// Per-device state that isn't about choosing what to show.
+struct PerDevice
+{
+    DrainTracker drain;
+    int warned = 0; // 0 = none this discharge, 1 = low warning shown, 2 = critical shown
+};
+
+// What one refresh found, per source (its id prefix and the devices that answered).
+using ScanResult = std::vector<std::pair<std::wstring, std::vector<BatteryReading>>>;
 
 struct App
 {
@@ -71,22 +92,20 @@ struct App
     int iconSize = 0; // pixel size the current icon was drawn at
     UINT taskbarCreated = 0;
     bool refreshing = false;
+    bool scannedOnce = false;
 
-    std::optional<BatteryReading> last;
-    SYSTEMTIME lastSeen{};
+    std::optional<BatteryReading> shown; // what the icon shows (empty = grey)
+    std::wstring text;                   // tooltip
 
-    std::optional<BatteryReading> shown;
-    std::wstring text;
+    DeviceManager devices;
+    std::map<std::wstring, PerDevice> per; // by device id
+    std::vector<std::shared_ptr<BatterySource>> sources;
 
-    DrainTracker drain;
-    int warned = 0; // 0 = none this discharge, 1 = low warning shown, 2 = critical shown
     bool checkingUpdate = false; // checking or installing; the menu item is greyed meanwhile
     bool installing = false;
     UpdateCheck pendingUpdate;
     HANDLE mutex = nullptr;
     DWORD displayState = 1; // last GUID_CONSOLE_DISPLAY_STATE: 0 off, 1 on, 2 dimmed
-
-    std::unique_ptr<Listener> listener;
 } g;
 
 // ---------- system settings ----------
@@ -190,29 +209,68 @@ void Notify(const std::wstring& title, const std::wstring& text, bool warning = 
     g.nid.szInfoTitle[0] = g.nid.szInfo[0] = L'\0';
 }
 
-void Show(const std::optional<BatteryReading>& r)
+uint64_t Now()
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// "14:05" if today, otherwise the short date and time.
+std::wstring WhenText(uint64_t fileTime)
+{
+    FILETIME utc{static_cast<DWORD>(fileTime), static_cast<DWORD>(fileTime >> 32)};
+    SYSTEMTIME st{}, local{}, today{};
+    if (!FileTimeToSystemTime(&utc, &st) || !SystemTimeToTzSpecificLocalTime(nullptr, &st, &local)) return L"";
+    GetLocalTime(&today);
+    wchar_t buf[64];
+    swprintf_s(buf, L"%02d:%02d", local.wHour, local.wMinute);
+    if (local.wYear == today.wYear && local.wMonth == today.wMonth && local.wDay == today.wDay) return buf;
+    wchar_t date[32] = L"";
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &local, nullptr, date, 32, nullptr);
+    return std::wstring(date) + L" " + buf;
+}
+
+// Drain tracker and warning state of a device, created on first use.
+PerDevice& Per(const std::wstring& id, DeviceKind kind)
+{
+    auto it = g.per.find(id);
+    if (it == g.per.end())
+    {
+        it = g.per.emplace(id, PerDevice{DrainTracker(id)}).first;
+        it->second.drain.Load(IsPointing(kind)); // the first mouse takes over the estimate from before 2.7
+    }
+    return it->second;
+}
+
+// Shows the selected device (or automatic's pick) in the icon and tooltip.
+void Show()
 {
     wchar_t buf[256];
-    if (r)
+    const DeviceInfo* d = g.devices.Shown();
+    if (d && d->reading)
     {
-        g.last = r;
-        GetLocalTime(&g.lastSeen);
-        const wchar_t* state = r->full ? L" (fully charged)" : r->charging ? L" (charging)" : L"";
-        swprintf_s(buf, L"%s: %s%d%%%s", r->name.c_str(), r->estimated ? L"~" : L"", r->percent, state);
+        const BatteryReading& r = *d->reading;
+        const wchar_t* state = r.full ? L" (fully charged)" : r.charging ? L" (charging)" : L"";
+        swprintf_s(buf, L"%s: %s%d%%%s", d->name.c_str(), r.estimated ? L"~" : L"", r.percent, state);
         std::wstring text = buf;
-        if (!r->charging && !r->full)
+        if (!r.charging && !r.full)
         {
             // Until there's enough data (~2 h of use and a 3 % drop), say so instead of showing nothing.
-            auto hours = g.drain.HoursLeft(r->percent);
+            auto hours = Per(d->id, d->kind).drain.HoursLeft(r.percent);
             text += L"\n" + (hours ? TimeLeftText(*hours) : std::wstring(L"Estimating time left…"));
         }
         SetDisplay(r, text);
     }
-    else if (g.last)
+    else if (d && d->lastPercent >= 0)
     {
-        swprintf_s(buf, L"%s: asleep or disconnected\nLast: %d%% at %02d:%02d", g.last->name.c_str(),
-                   g.last->percent, g.lastSeen.wHour, g.lastSeen.wMinute);
+        swprintf_s(buf, L"%s: asleep or disconnected\nLast: %s%d%% at %s", d->name.c_str(),
+                   d->lastEstimated ? L"~" : L"", d->lastPercent, WhenText(d->lastSeen).c_str());
         SetDisplay(std::nullopt, buf);
+    }
+    else if (d)
+    {
+        SetDisplay(std::nullopt, d->name + L": asleep or disconnected");
     }
     else
     {
@@ -220,77 +278,105 @@ void Show(const std::optional<BatteryReading>& r)
     }
 }
 
-// Low-battery warnings: once at the chosen level and once at 5%, per discharge.
+// After any change to the devices: remember them and update the icon.
+void DevicesChanged()
+{
+    settings::SetString(kDevicesValue, g.devices.SaveKnown());
+    settings::SetString(kSelectedValue, g.devices.SelectedSetting());
+    settings::SetQword(kPointingSeenValue, g.devices.PointingSeen() ? 1 : 0);
+    if (g.scannedOnce) Show();
+}
+
+// Low-battery warnings: once at the chosen level and once at 5%, per discharge, for every device
+// (a dying controller matters even while the icon shows the mouse).
 void CheckLowBattery(const BatteryReading& r)
 {
+    PerDevice& p = Per(r.id, r.kind);
     const int threshold = settings::LowWarningPercent();
     if (r.charging || r.full || threshold == 0 || r.percent > threshold + kWarningResetMargin)
     {
-        g.warned = 0;
+        p.warned = 0;
         if (threshold == 0 || r.charging || r.full) return;
     }
 
     std::wstring hint = L"Charge it soon.";
-    if (auto hours = g.drain.HoursLeft(r.percent)) hint = TimeLeftText(*hours) + L".";
+    if (auto hours = p.drain.HoursLeft(r.percent)) hint = TimeLeftText(*hours) + L".";
+    const std::wstring noun = KindNoun(r.kind);
 
-    if (g.warned < 2 && r.percent <= kCriticalPercent && threshold > kCriticalPercent)
+    if (p.warned < 2 && r.percent <= kCriticalPercent && threshold > kCriticalPercent)
     {
-        g.warned = 2;
-        Notify(L"Mouse battery almost empty",
+        p.warned = 2;
+        Notify(noun + L" battery almost empty",
                r.name + L" is at " + std::to_wstring(r.percent) + L"%. Charge it now.");
     }
-    else if (g.warned < 1 && r.percent <= threshold)
+    else if (p.warned < 1 && r.percent <= threshold)
     {
-        g.warned = 1;
-        Notify(L"Mouse battery low", r.name + L" is at " + std::to_wstring(r.percent) + L"%. " + hint);
+        p.warned = 1;
+        Notify(noun + L" battery low", r.name + L" is at " + std::to_wstring(r.percent) + L"%. " + hint);
     }
 }
 
-// Every new reading, polled or announced by the mouse, goes through here.
-void OnBattery(const std::optional<BatteryReading>& r)
+// Every new reading of a device, from a scan or announced by the device, goes through here.
+void Track(const BatteryReading& r)
 {
-    if (r)
-    {
-        g.drain.OnReading(r->percent, r->charging || r->full);
-        CheckLowBattery(*r);
-    }
-    else
-    {
-        g.drain.OnDisconnected();
-    }
-    Show(r);
+    Per(r.id, r.kind).drain.OnReading(r.percent, r.charging || r.full);
+    CheckLowBattery(r);
 }
 
-void OnReading(const std::optional<BatteryReading>& r)
+// A device stopped answering: time asleep isn't time in use.
+void Untrack(const std::wstring& id)
+{
+    auto it = g.per.find(id);
+    if (it != g.per.end()) it->second.drain.OnDisconnected();
+}
+
+void OnScanResult(const ScanResult& result)
 {
     g.refreshing = false;
-    OnBattery(r);
+    const uint64_t now = Now();
+    for (const auto& [prefix, found] : result)
+    {
+        for (const DeviceInfo* d : g.devices.ForMenu())
+        {
+            bool answered = std::any_of(found.begin(), found.end(), [&](const BatteryReading& r) { return r.id == d->id; });
+            if (d->reading && !answered && d->id.compare(0, prefix.size(), prefix) == 0) Untrack(d->id);
+        }
+        for (const auto& r : found) Track(r);
+        g.devices.ApplyScan(prefix, found, now);
+    }
+    g.scannedOnce = true;
+    DevicesChanged();
 }
 
-void OnHidppEvent(const HidppEvent& e)
+void OnSourceEvent(const SourceEvent& e)
 {
     switch (e.kind)
     {
-    case HidppEvent::Connected:
-        // Mouse woke up or was switched on: give it a moment, then read the battery.
+    case SourceEvent::Connected:
+        // A device woke up or was switched on: give it a moment, then read the batteries.
         SetTimer(g.hwnd, TIMER_SOON, kAfterWakeMs, nullptr);
         break;
-    case HidppEvent::Disconnected:
-        // Asleep or switched off: grey icon right away, keeping the last known level in the tooltip.
-        if (!g.refreshing) OnBattery(std::nullopt);
+    case SourceEvent::Disconnected:
+        // Asleep or switched off: grey right away (if shown), keeping the last level in the tooltip.
+        if (g.refreshing) break; // the scan in progress will tell
+        Untrack(e.id);
+        g.devices.OnDisconnected(e.id);
+        DevicesChanged();
         break;
-    case HidppEvent::Battery:
-        OnBattery(e.reading);
+    case SourceEvent::Battery:
+        Track(e.reading);
+        g.devices.OnReading(e.reading, Now());
+        DevicesChanged();
         SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // fresh data: restart the fallback countdown
         break;
     }
 }
 
 // The PC woke up (or its screen came back on): device handles from before may be dead and the
-// shown level is stale. Reopen the listener's connections and read the battery again shortly.
+// shown level is stale. Reopen the sources' connections and read the batteries again shortly.
 void OnSystemResume()
 {
-    if (g.listener) g.listener->Rescan();
+    for (auto& s : g.sources) s->Rescan();
     SetTimer(g.hwnd, TIMER_SOON, kAfterResumeMs, nullptr);
 }
 
@@ -301,10 +387,15 @@ void Refresh()
     SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // restart the fallback countdown
 
     HWND hwnd = g.hwnd;
-    std::thread([hwnd] {
-        auto* result = new std::optional<BatteryReading>();
-        try { *result = ReadBattery(); } catch (...) {}
-        if (!PostMessageW(hwnd, WM_READING, 0, reinterpret_cast<LPARAM>(result))) delete result;
+    std::thread([hwnd, sources = g.sources] {
+        auto* result = new ScanResult();
+        for (const auto& s : sources)
+        {
+            std::vector<BatteryReading> found;
+            try { found = s->Scan(nullptr); } catch (...) {}
+            result->emplace_back(s->Prefix(), std::move(found));
+        }
+        if (!PostMessageW(hwnd, WM_SCAN_RESULT, 0, reinterpret_cast<LPARAM>(result))) delete result;
     }).detach();
 }
 
@@ -393,6 +484,63 @@ void OnInstallResult(const InstallResult& r)
     DestroyWindow(g.hwnd);
 }
 
+// "95 %", "~90 % charging", "asleep (last 80 %)", ...
+std::wstring DeviceStatus(const DeviceInfo& d)
+{
+    if (d.reading)
+    {
+        const BatteryReading& r = *d.reading;
+        std::wstring s = (r.estimated ? L"~" : L"") + std::to_wstring(r.percent) + L" %";
+        if (r.full) s += L" charged";
+        else if (r.charging) s += L" charging";
+        return s;
+    }
+    if (d.lastPercent >= 0)
+        return L"asleep (" + std::wstring(d.lastEstimated ? L"~" : L"") + std::to_wstring(d.lastPercent) + L" %)";
+    return L"asleep";
+}
+
+// Devices submenu: Automatic, then every known device with its level; a dot marks the choice.
+// Returns the device ids in menu order (ID_DEVICE_AUTO + 1 + index).
+std::vector<std::wstring> AddDevicesMenu(HMENU parent)
+{
+    HMENU sub = CreatePopupMenu();
+    std::vector<std::wstring> ids;
+
+    const DeviceInfo* pick = g.devices.AutomaticPick();
+    std::wstring autoLabel = L"Automatic";
+    if (pick) autoLabel += L"\t" + pick->name;
+    AppendMenuW(sub, MF_STRING, ID_DEVICE_AUTO, autoLabel.c_str());
+
+    auto list = g.devices.ForMenu();
+    if (!list.empty()) AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+    UINT checked = ID_DEVICE_AUTO;
+    bool anyAsleep = false;
+    for (const DeviceInfo* d : list)
+    {
+        if (ids.size() >= ID_DEVICE_LAST - ID_DEVICE_AUTO) break;
+        const UINT id = ID_DEVICE_AUTO + 1 + static_cast<UINT>(ids.size());
+        ids.push_back(d->id);
+
+        // Two devices with the same name (e.g. two identical mice): tell them apart by id.
+        std::wstring name = d->name;
+        int same = 0;
+        for (const DeviceInfo* o : list) same += o->name == d->name;
+        if (same > 1) name += L" (" + d->id.substr(d->id.size() > 4 ? d->id.size() - 4 : 0) + L")";
+
+        AppendMenuW(sub, MF_STRING, id, (name + L"\t" + DeviceStatus(*d)).c_str());
+        if (!g.devices.IsAutomatic() && g.devices.SelectedSetting() == d->id) checked = id;
+        anyAsleep |= !d->reading;
+    }
+    CheckMenuRadioItem(sub, ID_DEVICE_AUTO, ID_DEVICE_AUTO + static_cast<UINT>(ids.size()), checked, MF_BYCOMMAND);
+
+    AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sub, MF_STRING | (anyAsleep ? 0 : MF_GRAYED), ID_FORGET_DEVICES, L"Forget devices not connected");
+
+    AppendMenuW(parent, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), L"Devices");
+    return ids;
+}
+
 void ShowMenu(int x, int y)
 {
     HMENU m = CreatePopupMenu();
@@ -408,6 +556,7 @@ void ShowMenu(int x, int y)
         start = nl + 1;
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    const std::vector<std::wstring> deviceIds = AddDevicesMenu(m);
     AppendMenuW(m, MF_STRING, ID_REFRESH, L"Refresh now");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
@@ -448,12 +597,27 @@ void ShowMenu(int x, int y)
     if (cmd >= ID_WARN_BASE && cmd <= ID_WARN_BASE + 100)
     {
         settings::SetLowWarningPercent(static_cast<int>(cmd - ID_WARN_BASE));
-        g.warned = 0;
-        if (g.shown) CheckLowBattery(*g.shown); // warn right away if already below the new level
+        // Warn right away about any device already below the new level.
+        for (auto& [id, p] : g.per) p.warned = 0;
+        for (const DeviceInfo* d : g.devices.ForMenu())
+            if (d->reading) CheckLowBattery(*d->reading);
+        return;
+    }
+    if (cmd == ID_DEVICE_AUTO)
+    {
+        g.devices.SelectAutomatic();
+        DevicesChanged();
+        return;
+    }
+    if (cmd > ID_DEVICE_AUTO && cmd <= ID_DEVICE_AUTO + deviceIds.size())
+    {
+        g.devices.Select(deviceIds[cmd - ID_DEVICE_AUTO - 1]);
+        DevicesChanged();
         return;
     }
     switch (cmd)
     {
+    case ID_FORGET_DEVICES: g.devices.ForgetDisconnected(); DevicesChanged(); break;
     case ID_REFRESH: Refresh(); break;
     case ID_STYLE_BATTERY: settings::SetIconStyle(settings::IconStyle::Battery); Redraw(); break;
     case ID_STYLE_NUMBER: settings::SetIconStyle(settings::IconStyle::Number); Redraw(); break;
@@ -483,17 +647,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
 
-    case WM_READING:
+    case WM_SCAN_RESULT:
     {
-        std::unique_ptr<std::optional<BatteryReading>> r(reinterpret_cast<std::optional<BatteryReading>*>(lp));
-        OnReading(*r);
+        std::unique_ptr<ScanResult> r(reinterpret_cast<ScanResult*>(lp));
+        OnScanResult(*r);
         return 0;
     }
 
-    case WM_HIDPP_EVENT:
+    case WM_SOURCE_EVENT:
     {
-        std::unique_ptr<HidppEvent> e(reinterpret_cast<HidppEvent*>(lp));
-        OnHidppEvent(*e);
+        std::unique_ptr<SourceEvent> e(reinterpret_cast<SourceEvent*>(lp));
+        OnSourceEvent(*e);
         return 0;
     }
 
@@ -534,7 +698,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE)
         {
             SetTimer(hwnd, TIMER_SOON, kAfterPlugMs, nullptr);
-            if (g.listener) g.listener->Rescan();
+            for (auto& s : g.sources) s->Rescan();
         }
         return TRUE;
 
@@ -542,7 +706,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch (wp)
         {
         case PBT_APMSUSPEND:
-            g.drain.OnDisconnected(); // time asleep isn't time in use
+            for (auto& [id, p] : g.per) p.drain.OnDisconnected(); // time asleep isn't time in use
             break;
         case PBT_APMRESUMEAUTOMATIC: // classic sleep / hibernate
             OnSystemResume();
@@ -570,7 +734,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
-        g.listener.reset(); // stops and joins the listener thread
+        g.sources.clear(); // stops their background threads (once no scan is using them)
         Shell_NotifyIconW(NIM_DELETE, &g.nid);
         PostQuitMessage(0);
         return 0;
@@ -603,18 +767,26 @@ void WriteUtf8File(const std::wstring& path, const std::wstring& text)
 void RunProbe(bool receiversOnly)
 {
     std::wstring log;
-    auto r = ReadBattery(receiversOnly, [&](const std::wstring& line) { log += line + L"\r\n"; });
-    if (r)
+    auto found = ScanLogitech(receiversOnly, [&](const std::wstring& line) { log += line + L"\r\n"; });
+    for (const auto& r : found)
     {
-        wchar_t buf[256];
-        swprintf_s(buf, L"RESULT: name=%s type=%d percent=%d charging=%d full=%d estimated=%d voltage=%d\r\n",
-                   r->name.c_str(), r->kind, r->percent, r->charging, r->full, r->estimated, r->voltageMv);
+        wchar_t buf[512];
+        swprintf_s(buf,
+                   L"RESULT: id=%s name=%s kind=%s percent=%d charging=%d full=%d estimated=%d voltage=%d\r\n",
+                   r.id.c_str(), r.name.c_str(), KindNoun(r.kind), r.percent, r.charging, r.full, r.estimated,
+                   r.voltageMv);
         log += buf;
     }
-    else
-    {
-        log += L"RESULT: no reading\r\n";
-    }
+    if (found.empty()) log += L"RESULT: no reading\r\n";
+
+    // Which one the tray would show, with the devices and choice remembered on this PC.
+    DeviceManager devices;
+    devices.Load(settings::GetString(kDevicesValue), settings::GetString(kSelectedValue),
+                 settings::GetQword(kPointingSeenValue, 0) != 0);
+    devices.ApplyScan(L"logitech:", found, Now());
+    const DeviceInfo* shown = devices.Shown();
+    log += L"SHOWN: " + (shown ? shown->name + L" (" + shown->id + L")" : std::wstring(L"none")) +
+           (devices.IsAutomatic() ? L", automatic" : L", chosen in the menu") + L"\r\n";
     WriteUtf8File(ExeDir() + L"probe.log", log);
 }
 
@@ -635,11 +807,11 @@ void RunListen(int seconds)
         WriteUtf8File(path, log); // rewrite each time so progress is visible while running
     };
 
-    auto r = ReadBattery(false, nullptr); // teaches the listener which battery feature to watch
-    add(r ? L"Initial reading: " + std::to_wstring(r->percent) + L"%" : L"Initial reading: none");
-
     {
-        Listener listener([&](const HidppEvent&) {}, add);
+        auto source = MakeLogitechSource([](const SourceEvent&) {}, add);
+        auto found = source->Scan(nullptr); // teaches the listener which battery features to watch
+        for (const auto& r : found) add(L"Initial reading: " + r.name + L" " + std::to_wstring(r.percent) + L"%");
+        if (found.empty()) add(L"Initial reading: none");
         Sleep(static_cast<DWORD>(seconds) * 1000);
     }
     add(L"Done");
@@ -723,7 +895,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (updated) std::thread(CleanUpAfterUpdate).detach();
     std::thread(autostart::MigrateToTask).detach(); // older versions used the slower Run entry
 
-    g.drain.Load();
+    g.devices.Load(settings::GetString(kDevicesValue), settings::GetString(kSelectedValue),
+                   settings::GetQword(kPointingSeenValue, 0) != 0);
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = WndProc;
@@ -746,15 +919,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         RegisterPowerSettingNotification(g.hwnd, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
 
     AddTrayIcon();
-    SetDisplay(std::nullopt, L"Looking for mouse…");
+    SetDisplay(std::nullopt, L"Looking for devices…");
     if (updated) Notify(L"MouseBattery updated", L"Now running version " + CurrentVersion() + L".", false);
-    Refresh();
 
+    // Battery sources. Their events arrive on background threads: hand them to the UI thread.
     HWND hwnd = g.hwnd;
-    g.listener = std::make_unique<Listener>([hwnd](const HidppEvent& e) {
-        auto* copy = new HidppEvent(e);
-        if (!PostMessageW(hwnd, WM_HIDPP_EVENT, 0, reinterpret_cast<LPARAM>(copy))) delete copy;
-    });
+    auto post = [hwnd](const SourceEvent& e) {
+        auto* copy = new SourceEvent(e);
+        if (!PostMessageW(hwnd, WM_SOURCE_EVENT, 0, reinterpret_cast<LPARAM>(copy))) delete copy;
+    };
+    g.sources.push_back(MakeLogitechSource(post));
+    Refresh();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)

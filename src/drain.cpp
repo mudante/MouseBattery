@@ -17,21 +17,46 @@ uint64_t Now()
 }
 } // namespace
 
-void DrainTracker::Load()
+DrainTracker::DrainTracker(std::wstring deviceId) : id_(std::move(deviceId)) {}
+
+// "Drain:<device id>:Active", ...
+std::wstring DrainTracker::Name(const wchar_t* what) const
 {
-    active_ = settings::GetQword(L"DrainActive", 0) != 0;
-    startPercent_ = static_cast<int>(settings::GetQword(L"DrainStartPercent", 0));
-    lastPercent_ = static_cast<int>(settings::GetQword(L"DrainLastPercent", 0));
-    activeSec_ = settings::GetQword(L"DrainActiveSeconds", 0);
+    return L"Drain:" + id_ + L":" + what;
+}
+
+void DrainTracker::Load(bool adoptLegacy)
+{
+    constexpr uint64_t kMissing = ~0ull;
     lastTime_ = 0; // never bridge an app restart
+
+    if (settings::GetQword(Name(L"Active").c_str(), kMissing) == kMissing)
+    {
+        // Nothing saved for this device. Versions before 2.7 tracked a single mouse under these names.
+        if (adoptLegacy && settings::GetQword(L"DrainLegacyAdopted", 0) == 0 &&
+            settings::GetQword(L"DrainActive", kMissing) != kMissing)
+        {
+            active_ = settings::GetQword(L"DrainActive", 0) != 0;
+            startPercent_ = static_cast<int>(settings::GetQword(L"DrainStartPercent", 0));
+            lastPercent_ = static_cast<int>(settings::GetQword(L"DrainLastPercent", 0));
+            activeSec_ = settings::GetQword(L"DrainActiveSeconds", 0);
+            settings::SetQword(L"DrainLegacyAdopted", 1);
+            Save();
+        }
+        return;
+    }
+    active_ = settings::GetQword(Name(L"Active").c_str(), 0) != 0;
+    startPercent_ = static_cast<int>(settings::GetQword(Name(L"StartPercent").c_str(), 0));
+    lastPercent_ = static_cast<int>(settings::GetQword(Name(L"LastPercent").c_str(), 0));
+    activeSec_ = settings::GetQword(Name(L"ActiveSeconds").c_str(), 0);
 }
 
 void DrainTracker::Save() const
 {
-    settings::SetQword(L"DrainActive", active_ ? 1 : 0);
-    settings::SetQword(L"DrainStartPercent", static_cast<uint64_t>(startPercent_));
-    settings::SetQword(L"DrainLastPercent", static_cast<uint64_t>(lastPercent_));
-    settings::SetQword(L"DrainActiveSeconds", activeSec_);
+    settings::SetQword(Name(L"Active").c_str(), active_ ? 1 : 0);
+    settings::SetQword(Name(L"StartPercent").c_str(), static_cast<uint64_t>(startPercent_));
+    settings::SetQword(Name(L"LastPercent").c_str(), static_cast<uint64_t>(lastPercent_));
+    settings::SetQword(Name(L"ActiveSeconds").c_str(), activeSec_);
 }
 
 void DrainTracker::OnReading(int percent, bool charging)

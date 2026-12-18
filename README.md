@@ -24,7 +24,8 @@ The pictures are rendered by the app itself (`MouseBattery.exe --preview`), enla
 
 ## Features
 
-- **Low-battery warning:** a Windows notification when the battery drops to 20 % (change it or turn it off under **Low battery warning** in the menu), and a last one at 5 %. Each fires once per discharge. Do Not Disturb holds them back.
+- **Several devices:** the **Devices** menu lists every device found, with its level, also ones that are asleep right now. **Automatic** (the default) shows your mouse; pick another device to show that one instead, even while it's asleep (grey). **Forget devices not connected** clears out old ones.
+- **Low-battery warning:** a Windows notification when a device's battery drops to 20 % (change it or turn it off under **Low battery warning** in the menu), and a last one at 5 %. Each fires once per discharge, for every device, not just the one shown. Do Not Disturb holds them back.
 - **Time left:** after about 2 hours of use and a 3 % drop, the tooltip estimates how long the battery will last (until then it shows *Estimating time left…*). Only time the mouse is actually awake counts, so leaving it asleep overnight doesn't skew it. It resets when you charge.
 - **Instant updates:** the icon changes as soon as the mouse wakes up, goes to sleep, reports a new level, or a receiver or cable is plugged in or out. When the PC wakes from sleep it reconnects and reads the level again within a few seconds.
 
@@ -35,7 +36,7 @@ The pictures are rendered by the app itself (`MouseBattery.exe --preview`), enla
 3. Windows SmartScreen may say *"Windows protected your PC"* because the app isn't code-signed. Click **More info → Run anyway** (only needed once).
 4. The icon appears in the system tray (under the `^` arrow). Drag it next to the clock to keep it visible, or turn it on under **Settings → Personalization → Taskbar → Other system tray icons**.
 
-Right-click the icon for **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, **Show next to the clock…** (opens the Windows setting that moves the icon out from under the `^` arrow), **Check for updates…** and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
+Right-click the icon for **Devices**, **Refresh now**, **Low battery warning**, **Icon style**, **Start with Windows**, **Show next to the clock…** (opens the Windows setting that moves the icon out from under the `^` arrow), **Check for updates…** and **Quit**. Left-click refreshes too. As a fallback to the instant updates it also checks every 5 minutes.
 
 Settings are stored per user under `HKCU\Software\MouseBattery`.
 
@@ -49,7 +50,7 @@ Settings are stored per user under `HKCU\Software\MouseBattery`.
 
 Works with Logitech mice that speak HID++ 2.0, connected through a **Lightspeed**, **Unifying** or **Bolt** receiver, or by cable. Tested with a PRO X Superlight on a Lightspeed receiver. Mice that only report a rough level (full / good / low / critical) or a voltage show an approximate percentage, marked with **~** in the tooltip.
 
-Other brands aren't supported (the icon stays grey). If you have several Logitech devices with batteries (say a keyboard on the same Unifying or Bolt receiver, or a Logitech headset), it shows the **mouse** (or trackball/trackpad). Other devices are only used if no mouse has ever answered on this PC, so an asleep mouse shows as grey rather than as the keyboard's battery.
+Other brands aren't supported (the icon stays grey). If you have several Logitech devices with batteries (say a keyboard on the same Unifying or Bolt receiver), **Automatic** shows the **mouse** (or trackball/trackpad). Other devices are only shown automatically if no mouse has ever answered on this PC, so an asleep mouse shows as grey rather than as the keyboard's battery. With two mice, it sticks with the one it's showing while that one stays awake. A mouse that's on the receiver and on the cable at different times is recognised as one device.
 
 ## How it works
 
@@ -71,14 +72,17 @@ Then:
 .\build.cmd
 ```
 
-Output: `build\MouseBattery.exe` (temporary files go to `build\obj\`).
+Output: `build\MouseBattery.exe` (temporary files go to `build\obj\`). It also builds and runs the unit tests (`build\tests.exe`); a failing test fails the build.
 
 Project layout:
 
 | Path | What's in it |
 |---|---|
 | `src/main.cpp` | Tray icon, menu, notifications, startup |
-| `src/hidpp.*` | Talking to the mouse: Logitech HID++ battery reads and live events |
+| `src/devices.*` | All known devices and which one the tray shows |
+| `src/source.h`, `src/battery.h` | What every battery source (brand) provides |
+| `src/hidpp.*` | Logitech source: HID++ battery reads and live events |
+| `src/decode.*` | Decoding Logitech battery data |
 | `src/icons.*` | Drawing the tray icons |
 | `src/drain.*` | "Time left" estimate |
 | `src/settings.*` | Settings in the registry |
@@ -86,13 +90,14 @@ Project layout:
 | `src/autostart.*` | Start with Windows (sign-in task) |
 | `src/resource.h` | The version number (change it only here) |
 | `res/` | App icon, manifest and version info (`app.rc`) |
+| `tests/` | Unit tests (decoding, device selection) |
 | `docs/icons/` | Pictures of every icon state for this README |
 | `build.cmd` | Builds the exe |
 | `.github/workflows/build.yml` | Automatic builds on GitHub |
 
 Every push and pull request is also built on GitHub Actions ([`build.yml`](.github/workflows/build.yml)); the exe is kept as a build artifact. Publishing a release builds the exe from its tag and attaches it automatically.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found and what they reported (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp` (add a size such as `--preview 24` to render another display scaling). `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found, what they reported and which one the tray would show (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp` (add a size such as `--preview 24` to render another display scaling). `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
 
 ## License
 

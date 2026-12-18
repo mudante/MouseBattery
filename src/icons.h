@@ -3,7 +3,7 @@
 
 #include <string>
 
-#include "hidpp.h"
+#include "battery.h"
 #include "settings.h"
 
 // Tray icon for a reading (nullptr = mouse not available), in the given style.

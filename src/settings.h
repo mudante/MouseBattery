@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 // User preferences and small bits of state, stored under HKCU\Software\MouseBattery.
 namespace settings
@@ -17,4 +18,7 @@ void SetIconStyle(IconStyle style);
 
 uint64_t GetQword(const wchar_t* name, uint64_t fallback);
 void SetQword(const wchar_t* name, uint64_t value);
+
+std::wstring GetString(const wchar_t* name);
+void SetString(const wchar_t* name, const std::wstring& value);
 } // namespace settings
