@@ -5,7 +5,7 @@
 // Small patches, fixes and features alike, bump only PATCH (2.6.x). MINOR changes only on request.
 #define MB_VERSION_MAJOR 2
 #define MB_VERSION_MINOR 6
-#define MB_VERSION_PATCH 3
+#define MB_VERSION_PATCH 4
 
 #define MB_STR2(x) #x
 #define MB_STR(x) MB_STR2(x)

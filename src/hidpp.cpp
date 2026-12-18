@@ -133,6 +133,12 @@ HANDLE OpenOverlapped(const std::wstring& path)
 
 enum class IoResult { Ok, Timeout, Error };
 
+// The device didn't answer in time: asleep, switched off, or an empty receiver slot.
+struct NoReply : std::runtime_error
+{
+    NoReply() : std::runtime_error("no reply (device asleep or off?)") {}
+};
+
 // One overlapped read or write with a timeout.
 IoResult SyncIo(HANDLE h, HANDLE ev, bool write, BYTE* buf, DWORD len, DWORD timeoutMs)
 {
@@ -188,11 +194,11 @@ public:
         for (;;)
         {
             ULONGLONG now = GetTickCount64();
-            if (now >= deadline) throw std::runtime_error("no reply (device asleep or off?)");
+            if (now >= deadline) throw NoReply();
 
             switch (SyncIo(h_, ev_, false, rx.data(), 20, static_cast<DWORD>(deadline - now)))
             {
-            case IoResult::Timeout: throw std::runtime_error("no reply (device asleep or off?)");
+            case IoResult::Timeout: throw NoReply();
             case IoResult::Error: throw std::runtime_error("read failed");
             case IoResult::Ok: break;
             }
@@ -231,13 +237,27 @@ struct Identity
     int kind = -1; // -1: unknown (feature missing or no answer)
 };
 
+// Throws NoReply if the device doesn't answer at all, so the caller skips it right away
+// instead of waiting out a second timeout on the battery request.
 Identity Identify(Device& d, BYTE dev)
 {
     Identity id;
+    BYTE idx = 0;
     try
     {
-        BYTE idx = GetFeatureIndex(d, dev, kFeatDeviceName);
-        if (idx == 0) return id;
+        idx = GetFeatureIndex(d, dev, kFeatDeviceName);
+    }
+    catch (const NoReply&)
+    {
+        throw;
+    }
+    catch (...)
+    {
+        return id; // answered with an error: no name feature, but it's there
+    }
+    if (idx == 0) return id;
+    try
+    {
         size_t len = d.Request(dev, idx, 0)[0];
         std::wstring name;
         while (name.size() < len)
@@ -299,7 +319,18 @@ BatteryReading Decode(USHORT feature, const BYTE* p, const std::wstring& name)
     switch (feature)
     {
     case kFeatUnifiedBattery: // get_status / battery event
-        return {name, p[0], p[2] == 1 || p[2] == 2, p[2] == 3, false, 0};
+    {
+        // p[0] = percentage, p[1] = level flags (1 critical, 2 low, 4 good, 8 full), p[2] = charging state.
+        // Devices that can't measure a percentage report 0 there and only the level: use an
+        // approximate value for it (shown with "~") instead of an alarming 0 %.
+        BatteryReading r{name, p[0], p[2] == 1 || p[2] == 2, p[2] == 3, false, 0};
+        if (p[0] == 0 && p[1] != 0)
+        {
+            r.percent = (p[1] & 8) ? 100 : (p[1] & 4) ? 60 : (p[1] & 2) ? 20 : 5;
+            r.estimated = true;
+        }
+        return r;
+    }
     case kFeatBatteryStatus: // GetBatteryLevelStatus / event
         return {name, p[0], p[2] == 1 || p[2] == 2 || p[2] == 4, p[2] == 3, false, 0};
     default:

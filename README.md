@@ -47,7 +47,7 @@ Settings are stored per user under `HKCU\Software\MouseBattery`.
 
 ## Compatibility
 
-Works with Logitech mice that speak HID++ 2.0, connected through a **Lightspeed**, **Unifying** or **Bolt** receiver, or by cable. Tested with a PRO X Superlight on a Lightspeed receiver.
+Works with Logitech mice that speak HID++ 2.0, connected through a **Lightspeed**, **Unifying** or **Bolt** receiver, or by cable. Tested with a PRO X Superlight on a Lightspeed receiver. Mice that only report a rough level (full / good / low / critical) or a voltage show an approximate percentage, marked with **~** in the tooltip.
 
 Other brands aren't supported (the icon stays grey). If you have several Logitech devices with batteries (say a keyboard on the same Unifying or Bolt receiver, or a Logitech headset), it shows the **mouse** (or trackball/trackpad). Other devices are only used if no mouse has ever answered on this PC, so an asleep mouse shows as grey rather than as the keyboard's battery.
 
