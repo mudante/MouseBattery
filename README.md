@@ -50,7 +50,9 @@ Settings are stored per user under `HKCU\Software\MouseBattery`.
 
 Works with Logitech mice that speak HID++ 2.0, connected through a **Lightspeed**, **Unifying** or **Bolt** receiver, or by cable. Tested with a PRO X Superlight on a Lightspeed receiver. Mice that only report a rough level (full / good / low / critical) or a voltage show an approximate percentage, marked with **~** in the tooltip.
 
-Other brands aren't supported (the icon stays grey). If you have several Logitech devices with batteries (say a keyboard on the same Unifying or Bolt receiver), **Automatic** shows the **mouse** (or trackball/trackpad). Other devices are only shown automatically if no mouse has ever answered on this PC, so an asleep mouse shows as grey rather than as the keyboard's battery. With two mice, it sticks with the one it's showing while that one stays awake. A mouse that's on the receiver and on the cable at different times is recognised as one device.
+**Xbox controllers** show up in the **Devices** menu too (tested with a Series X|S controller on the Xbox Wireless Adapter for Windows). On AA batteries they only report a few steps, such as full and low, so the level is marked **~** and there's no time-left estimate for them. **Automatic** keeps showing your mouse; pick the controller in **Devices** to show it in the tray. Low-battery warnings come for it either way.
+
+Other mouse brands aren't supported yet (the icon stays grey). If you have several Logitech devices with batteries (say a keyboard on the same Unifying or Bolt receiver), **Automatic** shows the **mouse** (or trackball/trackpad). Other devices are only shown automatically if no mouse has ever answered on this PC, so an asleep mouse shows as grey rather than as the keyboard's battery. With two mice, it sticks with the one it's showing while that one stays awake. A mouse that's on the receiver and on the cable at different times is recognised as one device.
 
 ## How it works
 
@@ -82,7 +84,8 @@ Project layout:
 | `src/devices.*` | All known devices and which one the tray shows |
 | `src/source.h`, `src/battery.h` | What every battery source (brand) provides |
 | `src/hidpp.*` | Logitech source: HID++ battery reads and live events |
-| `src/decode.*` | Decoding Logitech battery data |
+| `src/xbox.*` | Xbox controller source (Windows.Gaming.Input) |
+| `src/decode.*` | Decoding battery data (Logitech, Xbox) |
 | `src/icons.*` | Drawing the tray icons |
 | `src/drain.*` | "Time left" estimate |
 | `src/settings.*` | Settings in the registry |
@@ -97,7 +100,7 @@ Project layout:
 
 Every push and pull request is also built on GitHub Actions ([`build.yml`](.github/workflows/build.yml)); the exe is kept as a build artifact. Publishing a release builds the exe from its tag and attaches it automatically.
 
-Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found, what they reported and which one the tray would show (add `--receiver` to ignore cable connections). `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp` (add a size such as `--preview 24` to render another display scaling). `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
+Diagnostics: `MouseBattery.exe --probe` writes `probe.log` next to the exe describing which devices it found, what they reported and which one the tray would show (add `--receiver` to ignore cable connections). `MouseBattery.exe --probe-controllers` writes what Windows reports about game controllers and their batteries to `controllers.log`. `MouseBattery.exe --listen 60` logs connect/disconnect and battery events for 60 seconds to `listen.log`. `MouseBattery.exe --preview` renders every icon state, enlarged, to `preview.bmp` (add a size such as `--preview 24` to render another display scaling). `MouseBattery.exe --check-update` writes the update check's result to `update.log`. `MouseBattery.exe --autostart on|off|status` changes or shows Start with Windows and writes the result to `autostart.log`.
 
 ## License
 

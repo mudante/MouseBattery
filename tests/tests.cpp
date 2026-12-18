@@ -76,6 +76,48 @@ void TestUnifiedBattery()
     const uint8_t empty[] = {0, 0, 0};
     r = hidpp::Decode(hidpp::kFeatUnifiedBattery, empty, L"");
     CHECK(r.percent == 0 && !r.estimated);
+
+    // Levels are coarse (no time-left estimate); exact percentages aren't.
+    CHECK(hidpp::Decode(hidpp::kFeatUnifiedBattery, good, L"").coarse);
+    CHECK(!hidpp::Decode(hidpp::kFeatUnifiedBattery, normal, L"").coarse);
+}
+
+void TestXboxReport()
+{
+    using xbox::Status;
+    BatteryReading r;
+    // What a Series X|S controller on AA batteries reported: fresh and old batteries.
+    CHECK(xbox::ToReading(Status::Discharging, 1000, 1000, r));
+    CHECK(r.percent == 100 && !r.charging && !r.full && r.estimated && r.coarse && r.kind == DeviceKind::Controller);
+    CHECK(xbox::ToReading(Status::Discharging, 100, 1000, r) && r.percent == 10);
+
+    // Play & Charge on the cable.
+    CHECK(xbox::ToReading(Status::Charging, 500, 1000, r) && r.charging && !r.full && r.percent == 50);
+    CHECK(xbox::ToReading(Status::Idle, 1000, 1000, r) && r.full && !r.charging);
+
+    // No usable level: no reading.
+    CHECK(!xbox::ToReading(Status::NotPresent, 1000, 1000, r)); // wired controller, no battery
+    CHECK(!xbox::ToReading(Status::Discharging, -1, 1000, r));
+    CHECK(!xbox::ToReading(Status::Discharging, 500, 0, r));
+    CHECK(!xbox::ToReading(Status::Discharging, 500, -1, r));
+
+    // Out-of-range values are clamped.
+    CHECK(xbox::ToReading(Status::Discharging, 1200, 1000, r) && r.percent == 100);
+}
+
+void TestControllerNotAutomatic()
+{
+    // A mouse and a controller: Automatic shows the mouse; the controller is there to pick.
+    DeviceManager m;
+    m.Load(L"", L"", false);
+    auto pad = Dev(L"xbox:1", L"Xbox Controller", DeviceKind::Controller, 100);
+    m.OnReading(pad, 1);
+    m.ApplyScan(kLogi, {Dev(L"logitech:m", L"Mouse", DeviceKind::Mouse)}, 2);
+    CHECK(ShownId(m) == L"logitech:m");
+    m.Select(L"xbox:1");
+    CHECK(ShownId(m) == L"xbox:1");
+    m.ApplyScan(L"xbox:", {}, 3); // controller switched off: stays shown, grey
+    CHECK(ShownId(m) == L"xbox:1" && !m.Shown()->reading && m.Shown()->lastPercent == 100);
 }
 
 void TestBatteryStatus()
@@ -278,6 +320,8 @@ int main()
     TestBatteryStatus();
     TestVoltage();
     TestKinds();
+    TestXboxReport();
+    TestControllerNotAutomatic();
     TestPrefersMouse();
     TestLegacyPointingFlag();
     TestSticksWithCurrentMouse();

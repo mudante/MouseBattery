@@ -26,6 +26,7 @@
 #include "resource.h"
 #include "settings.h"
 #include "update.h"
+#include "xbox.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -65,9 +66,12 @@ enum MenuId : UINT
     ID_TRAY_SETTINGS,
     ID_FORGET_DEVICES,
     ID_WARN_BASE = 200,   // ID_WARN_BASE + percent (0 = off)
-    ID_DEVICE_AUTO = 300, // "Automatic"; the devices follow it: ID_DEVICE_AUTO + 1 + index
-    ID_DEVICE_LAST = 399,
+    ID_DEVICE_AUTO = 400, // "Automatic"; the devices follow it: ID_DEVICE_AUTO + 1 + index
+    ID_DEVICE_LAST = 499,
 };
+// Menu id ranges must not overlap (2.7.0 read "Automatic" as "warn at 100 %").
+static_assert(ID_FORGET_DEVICES < ID_WARN_BASE);
+static_assert(ID_WARN_BASE + 100 < ID_DEVICE_AUTO);
 
 // Registry values (under HKCU\Software\MouseBattery).
 constexpr wchar_t kDevicesValue[] = L"Devices";           // DeviceManager::SaveKnown()
@@ -254,7 +258,7 @@ void Show()
         const wchar_t* state = r.full ? L" (fully charged)" : r.charging ? L" (charging)" : L"";
         swprintf_s(buf, L"%s: %s%d%%%s", d->name.c_str(), r.estimated ? L"~" : L"", r.percent, state);
         std::wstring text = buf;
-        if (!r.charging && !r.full)
+        if (!r.charging && !r.full && !r.coarse) // a few big steps can't give a sensible estimate
         {
             // Until there's enough data (~2 h of use and a 3 % drop), say so instead of showing nothing.
             auto hours = Per(d->id, d->kind).drain.HoursLeft(r.percent);
@@ -299,27 +303,28 @@ void CheckLowBattery(const BatteryReading& r)
         if (threshold == 0 || r.charging || r.full) return;
     }
 
-    std::wstring hint = L"Charge it soon.";
-    if (auto hours = p.drain.HoursLeft(r.percent)) hint = TimeLeftText(*hours) + L".";
+    std::wstring hint = r.kind == DeviceKind::Controller ? L"Replace or charge the batteries soon." : L"Charge it soon.";
+    if (!r.coarse)
+        if (auto hours = p.drain.HoursLeft(r.percent)) hint = TimeLeftText(*hours) + L".";
     const std::wstring noun = KindNoun(r.kind);
+    const std::wstring level = (r.estimated ? L"~" : L"") + std::to_wstring(r.percent) + L"%";
 
     if (p.warned < 2 && r.percent <= kCriticalPercent && threshold > kCriticalPercent)
     {
         p.warned = 2;
-        Notify(noun + L" battery almost empty",
-               r.name + L" is at " + std::to_wstring(r.percent) + L"%. Charge it now.");
+        Notify(noun + L" battery almost empty", r.name + L" is at " + level + L". Charge it now.");
     }
     else if (p.warned < 1 && r.percent <= threshold)
     {
         p.warned = 1;
-        Notify(noun + L" battery low", r.name + L" is at " + std::to_wstring(r.percent) + L"%. " + hint);
+        Notify(noun + L" battery low", r.name + L" is at " + level + L". " + hint);
     }
 }
 
 // Every new reading of a device, from a scan or announced by the device, goes through here.
 void Track(const BatteryReading& r)
 {
-    Per(r.id, r.kind).drain.OnReading(r.percent, r.charging || r.full);
+    if (!r.coarse) Per(r.id, r.kind).drain.OnReading(r.percent, r.charging || r.full);
     CheckLowBattery(r);
 }
 
@@ -594,7 +599,9 @@ void ShowMenu(int x, int y)
     PostMessageW(g.hwnd, WM_NULL, 0, 0);
     DestroyMenu(m); // also destroys the submenus
 
-    if (cmd >= ID_WARN_BASE && cmd <= ID_WARN_BASE + 100)
+    const bool isWarnChoice = std::any_of(std::begin(settings::kWarningChoices), std::end(settings::kWarningChoices),
+                                          [&](int p) { return cmd == ID_WARN_BASE + static_cast<UINT>(p); });
+    if (isWarnChoice)
     {
         settings::SetLowWarningPercent(static_cast<int>(cmd - ID_WARN_BASE));
         // Warn right away about any device already below the new level.
@@ -790,6 +797,14 @@ void RunProbe(bool receiversOnly)
     WriteUtf8File(ExeDir() + L"probe.log", log);
 }
 
+// --probe-controllers: what Windows reports about game controllers, to controllers.log.
+void RunControllerProbe()
+{
+    std::wstring log;
+    ProbeControllers([&](const std::wstring& line) { log += line + L"\r\n"; });
+    WriteUtf8File(ExeDir() + L"controllers.log", log);
+}
+
 // Logs listener events with timestamps to listen.log next to the exe for `seconds`.
 void RunListen(int seconds)
 {
@@ -808,10 +823,16 @@ void RunListen(int seconds)
     };
 
     {
-        auto source = MakeLogitechSource([](const SourceEvent&) {}, add);
-        auto found = source->Scan(nullptr); // teaches the listener which battery features to watch
-        for (const auto& r : found) add(L"Initial reading: " + r.name + L" " + std::to_wstring(r.percent) + L"%");
-        if (found.empty()) add(L"Initial reading: none");
+        std::vector<std::shared_ptr<BatterySource>> sources{MakeLogitechSource([](const SourceEvent&) {}, add),
+                                                            MakeXboxSource([](const SourceEvent&) {}, add)};
+        bool any = false;
+        for (auto& s : sources)
+            for (const auto& r : s->Scan(nullptr)) // teaches the listeners which devices to watch
+            {
+                add(L"Initial reading: " + r.name + L" " + (r.estimated ? L"~" : L"") + std::to_wstring(r.percent) + L"%");
+                any = true;
+            }
+        if (!any) add(L"Initial reading: none");
         Sleep(static_cast<DWORD>(seconds) * 1000);
     }
     add(L"Done");
@@ -822,7 +843,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool probe = false, receiversOnly = false, preview = false, checkUpdate = false, updated = false;
+    bool probe = false, probeControllers = false, receiversOnly = false, preview = false, checkUpdate = false,
+         updated = false;
     int previewSize = 0; // --preview [size]: 0 = this display's tray icon size
     int listenSeconds = 0;
     const wchar_t* autostartArg = nullptr; // --autostart on|off|status
@@ -831,6 +853,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (wcscmp(argv[i], L"--autostart") == 0)
             autostartArg = (i + 1 < argc) ? argv[i + 1] : L"status";
         if (wcscmp(argv[i], L"--probe") == 0) probe = true;
+        if (wcscmp(argv[i], L"--probe-controllers") == 0) probeControllers = true;
         if (wcscmp(argv[i], L"--receiver") == 0) receiversOnly = true;
         if (wcscmp(argv[i], L"--preview") == 0)
         {
@@ -858,6 +881,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (probe)
     {
         RunProbe(receiversOnly);
+        return 0;
+    }
+    if (probeControllers)
+    {
+        RunControllerProbe();
         return 0;
     }
     if (listenSeconds)
@@ -929,6 +957,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (!PostMessageW(hwnd, WM_SOURCE_EVENT, 0, reinterpret_cast<LPARAM>(copy))) delete copy;
     };
     g.sources.push_back(MakeLogitechSource(post));
+    g.sources.push_back(MakeXboxSource(post));
     Refresh();
 
     MSG msg;

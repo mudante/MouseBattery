@@ -26,9 +26,10 @@ namespace settings
 {
 int LowWarningPercent()
 {
-    // The menu offers kWarningChoices; any 0-100 value set in the registry is honoured too.
+    // The menu offers kWarningChoices; any 0-99 value set in the registry is honoured too.
+    // 100 would warn all the time: 2.7.0 saved it by mistake when "Automatic" was clicked.
     DWORD v = GetDword(L"LowWarningPercent", kDefaultWarningPercent);
-    return v <= 100 ? static_cast<int>(v) : kDefaultWarningPercent;
+    return v < 100 ? static_cast<int>(v) : kDefaultWarningPercent;
 }
 
 void SetLowWarningPercent(int percent)

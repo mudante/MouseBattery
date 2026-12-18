@@ -40,7 +40,8 @@ struct BatteryReading
     int percent = 0;
     bool charging = false;
     bool full = false;
-    bool estimated = false;   // approximate (from voltage or a coarse level)
+    bool estimated = false;   // approximate (from voltage or a coarse level): shown with "~"
+    bool coarse = false;      // only a few steps (e.g. full / low): too jumpy for a time-left estimate
     int voltageMv = 0;
     std::wstring id;          // stable device id, e.g. "logitech:1a2b3c4d"; same over receiver and cable
     DeviceKind kind = DeviceKind::Unknown;
