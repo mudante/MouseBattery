@@ -41,6 +41,7 @@ constexpr UINT_PTR TIMER_SOON = 2;
 constexpr UINT kPollMs = 5 * 60'000;
 constexpr UINT kAfterPlugMs = 3'000;
 constexpr UINT kAfterWakeMs = 1'000;
+constexpr UINT kAfterResumeMs = 3'000; // the PC woke up: USB and the receiver need a moment
 
 constexpr int kCriticalPercent = 5;
 constexpr int kWarningResetMargin = 5; // re-arm the warning once the level is this far above it
@@ -78,6 +79,7 @@ struct App
     bool installing = false;
     UpdateCheck pendingUpdate;
     HANDLE mutex = nullptr;
+    DWORD displayState = 1; // last GUID_CONSOLE_DISPLAY_STATE: 0 off, 1 on, 2 dimmed
 
     std::unique_ptr<Listener> listener;
 } g;
@@ -154,12 +156,12 @@ void Redraw()
 }
 
 // Windows notification from the tray icon (shown as a toast on Windows 10/11).
-void Notify(const std::wstring& title, const std::wstring& text)
+void Notify(const std::wstring& title, const std::wstring& text, bool warning = true)
 {
     g.nid.uFlags |= NIF_INFO;
     wcsncpy_s(g.nid.szInfoTitle, title.c_str(), _TRUNCATE);
     wcsncpy_s(g.nid.szInfo, text.c_str(), _TRUNCATE);
-    g.nid.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+    g.nid.dwInfoFlags = (warning ? NIIF_WARNING : NIIF_INFO) | NIIF_RESPECT_QUIET_TIME;
     Shell_NotifyIconW(NIM_MODIFY, &g.nid);
     // Don't repeat it with the next icon update.
     g.nid.uFlags &= ~NIF_INFO;
@@ -260,6 +262,14 @@ void OnHidppEvent(const HidppEvent& e)
         SetTimer(g.hwnd, TIMER_POLL, kPollMs, nullptr); // fresh data: restart the fallback countdown
         break;
     }
+}
+
+// The PC woke up (or its screen came back on): device handles from before may be dead and the
+// shown level is stale. Reopen the listener's connections and read the battery again shortly.
+void OnSystemResume()
+{
+    if (g.listener) g.listener->Rescan();
+    SetTimer(g.hwnd, TIMER_SOON, kAfterResumeMs, nullptr);
 }
 
 void Refresh()
@@ -493,6 +503,30 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return TRUE;
 
+    case WM_POWERBROADCAST:
+        switch (wp)
+        {
+        case PBT_APMSUSPEND:
+            g.drain.OnDisconnected(); // time asleep isn't time in use
+            break;
+        case PBT_APMRESUMEAUTOMATIC: // classic sleep / hibernate
+            OnSystemResume();
+            break;
+        case PBT_POWERSETTINGCHANGE:
+        {
+            // Modern Standby PCs don't always send the messages above; the screen coming back on does.
+            const auto* ps = reinterpret_cast<const POWERBROADCAST_SETTING*>(lp);
+            if (ps && ps->PowerSetting == GUID_CONSOLE_DISPLAY_STATE && ps->DataLength >= sizeof(DWORD))
+            {
+                DWORD state = *reinterpret_cast<const DWORD*>(ps->Data);
+                if (state == 1 && g.displayState == 0) OnSystemResume();
+                g.displayState = state;
+            }
+            break;
+        }
+        }
+        return TRUE;
+
     case WM_SETTINGCHANGE:
         // Light/dark taskbar switch: redraw so the outline stays visible.
         if (lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) Redraw();
@@ -671,10 +705,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
     HidD_GetHidGuid(&filter.dbcc_classguid);
     HDEVNOTIFY devNotify = RegisterDeviceNotificationW(g.hwnd, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
+    HPOWERNOTIFY displayNotify =
+        RegisterPowerSettingNotification(g.hwnd, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
 
     AddTrayIcon();
     SetDisplay(std::nullopt, L"Looking for mouse…");
-    if (updated) Notify(L"MouseBattery updated", L"Now running version " + CurrentVersion() + L".");
+    if (updated) Notify(L"MouseBattery updated", L"Now running version " + CurrentVersion() + L".", false);
     Refresh();
 
     HWND hwnd = g.hwnd;
@@ -691,6 +727,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     if (devNotify) UnregisterDeviceNotification(devNotify);
+    if (displayNotify) UnregisterPowerSettingNotification(displayNotify);
     if (g.icon) DestroyIcon(g.icon);
     if (g.mutex)
     {

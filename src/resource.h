@@ -2,10 +2,10 @@
 #define IDI_APP 1
 
 // The app's version: change only these three numbers when releasing.
-// Semantic versioning: new features bump MINOR, fixes bump PATCH.
+// Small patches, fixes and features alike, bump only PATCH (2.6.x). MINOR changes only on request.
 #define MB_VERSION_MAJOR 2
 #define MB_VERSION_MINOR 6
-#define MB_VERSION_PATCH 1
+#define MB_VERSION_PATCH 2
 
 #define MB_STR2(x) #x
 #define MB_STR(x) MB_STR2(x)
