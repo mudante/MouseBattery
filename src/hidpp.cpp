@@ -9,19 +9,25 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <thread>
 #include <vector>
 
+#include "decode.h"
 #include "hidpp.h"
-#include "settings.h"
 
 #pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "hid.lib")
+
+using hidpp::kFeatBatteryStatus;
+using hidpp::kFeatBatteryVoltage;
+using hidpp::kFeatUnifiedBattery;
 
 namespace
 {
@@ -33,10 +39,10 @@ constexpr BYTE kWiredIndex = 0xFF;
 constexpr BYTE kReceiverIndex = 0xFF;
 constexpr DWORD kReplyTimeoutMs = 1200;
 
+constexpr USHORT kFeatDeviceInfo = 0x0003;
 constexpr USHORT kFeatDeviceName = 0x0005;
-constexpr USHORT kFeatBatteryStatus = 0x1000;
-constexpr USHORT kFeatBatteryVoltage = 0x1001;
-constexpr USHORT kFeatUnifiedBattery = 0x1004;
+
+constexpr wchar_t kPrefix[] = L"logitech:";
 
 // Known Logitech receivers (Unifying / Lightspeed / Bolt).
 constexpr USHORT kReceiverPids[] = {0xC52B, 0xC532, 0xC534, 0xC539, 0xC53A, 0xC53D, 0xC53F,
@@ -60,6 +66,17 @@ std::wstring Hex4(USHORT v)
 std::wstring Widen(const char* s)
 {
     return std::wstring(s, s + strlen(s));
+}
+
+const wchar_t* KindName(DeviceKind k)
+{
+    switch (k)
+    {
+    case DeviceKind::Unknown: return L"unknown";
+    case DeviceKind::Keyboard: return L"keyboard";
+    case DeviceKind::Other: return L"other";
+    default: return KindNoun(k);
+    }
 }
 
 // ---------- enumeration ----------
@@ -118,7 +135,8 @@ std::vector<Candidate> Enumerate()
     }
     SetupDiDestroyDeviceInfoList(set);
 
-    // Prefer a cable connection: it's what's live while the mouse charges.
+    // Cables first: while a mouse charges, the cable is the live connection, and a device that
+    // answers both ways is listed with the cable reading.
     std::stable_sort(out.begin(), out.end(), [](const Candidate& a, const Candidate& b) {
         return !a.receiver && b.receiver;
     });
@@ -233,12 +251,12 @@ BYTE GetFeatureIndex(Device& d, BYTE dev, USHORT feature)
 // Name and device type, both from the DEVICE_NAME feature (functions 0-1: name, 2: type).
 struct Identity
 {
-    std::wstring name = L"Logitech mouse";
-    int kind = -1; // -1: unknown (feature missing or no answer)
+    std::wstring name = L"Logitech device";
+    int type = -1; // -1: unknown (feature missing or no answer)
 };
 
 // Throws NoReply if the device doesn't answer at all, so the caller skips it right away
-// instead of waiting out a second timeout on the battery request.
+// instead of waiting out more timeouts.
 Identity Identify(Device& d, BYTE dev)
 {
     Identity id;
@@ -271,7 +289,7 @@ Identity Identify(Device& d, BYTE dev)
             }
         }
         if (!name.empty()) id.name = name;
-        try { id.kind = d.Request(dev, idx, 2)[0]; } catch (...) {} // older devices may lack it
+        try { id.type = d.Request(dev, idx, 2)[0]; } catch (...) {} // older devices may lack it
     }
     catch (...)
     {
@@ -279,91 +297,64 @@ Identity Identify(Device& d, BYTE dev)
     return id;
 }
 
-// 3 mouse, 4 trackpad, 5 trackball.
-bool IsPointing(int kind)
+// Stable id: the device's unit ID (DEVICE_INFO 0x0003, function 0, bytes 1-4) is the same over
+// receiver and cable. Devices without it get an id from where they're connected.
+std::wstring DeviceId(Device& d, BYTE dev, USHORT pid)
 {
-    return kind == 3 || kind == 4 || kind == 5;
-}
-
-// How suitable a reading is: pointing device > unknown type > anything else (keyboard, headset, ...).
-int Rank(int kind)
-{
-    return IsPointing(kind) ? 2 : kind < 0 ? 1 : 0;
-}
-
-constexpr wchar_t kPointingSeenValue[] = L"PointingDeviceSeen";
-
-// Li-Po discharge curve approximation (same points Solaar uses for HID++ voltage devices).
-int VoltageToPercent(int mv)
-{
-    static constexpr std::pair<int, int> curve[] = {
-        {4186, 100}, {4067, 90}, {3989, 80}, {3922, 70}, {3859, 60}, {3811, 50}, {3778, 40},
-        {3751, 30},  {3717, 20}, {3671, 10}, {3646, 5},  {3579, 2},  {3500, 0},
-    };
-    if (mv >= curve[0].first) return 100;
-    for (size_t i = 1; i < std::size(curve); ++i)
+    try
     {
-        if (mv >= curve[i].first)
+        if (BYTE idx = GetFeatureIndex(d, dev, kFeatDeviceInfo))
         {
-            auto [hiMv, hiPct] = curve[i - 1];
-            auto [loMv, loPct] = curve[i];
-            return loPct + static_cast<int>(std::lround(double(mv - loMv) / (hiMv - loMv) * (hiPct - loPct)));
+            auto p = d.Request(dev, idx, 0);
+            if (p[1] | p[2] | p[3] | p[4])
+            {
+                wchar_t b[16];
+                swprintf_s(b, L"%02x%02x%02x%02x", p[1], p[2], p[3], p[4]);
+                return kPrefix + std::wstring(b);
+            }
         }
     }
-    return 0;
+    catch (const NoReply&)
+    {
+        throw;
+    }
+    catch (...)
+    {
+    }
+    wchar_t b[24];
+    swprintf_s(b, L"%04x-%02x", pid, dev);
+    return kPrefix + std::wstring(b);
 }
 
-// Battery replies and battery events share the same payload layout per feature.
-BatteryReading Decode(USHORT feature, const BYTE* p, const std::wstring& name)
-{
-    switch (feature)
-    {
-    case kFeatUnifiedBattery: // get_status / battery event
-    {
-        // p[0] = percentage, p[1] = level flags (1 critical, 2 low, 4 good, 8 full), p[2] = charging state.
-        // Devices that can't measure a percentage report 0 there and only the level: use an
-        // approximate value for it (shown with "~") instead of an alarming 0 %.
-        BatteryReading r{name, p[0], p[2] == 1 || p[2] == 2, p[2] == 3, false, 0};
-        if (p[0] == 0 && p[1] != 0)
-        {
-            r.percent = (p[1] & 8) ? 100 : (p[1] & 4) ? 60 : (p[1] & 2) ? 20 : 5;
-            r.estimated = true;
-        }
-        return r;
-    }
-    case kFeatBatteryStatus: // GetBatteryLevelStatus / event
-        return {name, p[0], p[2] == 1 || p[2] == 2 || p[2] == 4, p[2] == 3, false, 0};
-    default:
-    { // kFeatBatteryVoltage: GetBatteryInfo / event
-        int mv = (p[0] << 8) | p[1];
-        bool charging = (p[2] & 0x80) != 0;
-        bool full = charging && (p[2] & 0x07) == 1;
-        return {name, VoltageToPercent(mv), charging && !full, full, true, mv};
-    }
-    }
-}
-
-// The device the last successful reading came from, so the listener can recognise
-// its battery events (which carry the feature *index*, not the feature id).
+// A device a scan has read, so the listener can tie its events to it: battery events carry
+// the battery feature's *index* (not the feature id), connection events the slot number.
 struct KnownDevice
 {
-    BYTE dev = 0;
+    USHORT pid = 0;   // receiver (or cable) product id
+    BYTE dev = 0;     // receiver slot, or kWiredIndex
     BYTE featIdx = 0;
     USHORT feature = 0;
+    std::wstring id;
     std::wstring name;
+    DeviceKind kind = DeviceKind::Unknown;
 };
 std::mutex gKnownMutex;
-std::optional<KnownDevice> gKnown;
+std::vector<KnownDevice> gKnown;
 
-struct Found
+void Remember(const KnownDevice& k)
 {
-    BatteryReading reading;
-    KnownDevice known;
-};
+    std::lock_guard lock(gKnownMutex);
+    auto it = std::find_if(gKnown.begin(), gKnown.end(),
+                           [&](const KnownDevice& e) { return e.pid == k.pid && e.dev == k.dev; });
+    if (it != gKnown.end()) *it = k;
+    else gKnown.push_back(k);
+}
 
-std::optional<Found> ReadFrom(Device& d, BYTE dev, const LogFn& log)
+std::optional<BatteryReading> ReadFrom(Device& d, USHORT pid, BYTE dev, const LogFn& log)
 {
-    Identity id = Identify(d, dev);
+    Identity ident = Identify(d, dev);
+    const DeviceKind kind = hidpp::KindFromType(ident.type);
+    const std::wstring id = DeviceId(d, dev, pid);
 
     // Same order as before: unified battery, battery status, battery voltage.
     for (USHORT feature : {kFeatUnifiedBattery, kFeatBatteryStatus, kFeatBatteryVoltage})
@@ -373,19 +364,22 @@ std::optional<Found> ReadFrom(Device& d, BYTE dev, const LogFn& log)
 
         // Function 1 (get_status) for unified battery, function 0 for the other two.
         auto payload = d.Request(dev, idx, feature == kFeatUnifiedBattery ? 1 : 0);
-        BatteryReading reading = Decode(feature, payload.data(), id.name);
-        reading.kind = id.kind;
+        BatteryReading reading = hidpp::Decode(feature, payload.data(), ident.name);
+        reading.id = id;
+        reading.kind = kind;
+        Remember({pid, dev, idx, feature, id, ident.name, kind});
         if (log)
-            log(L"    index " + std::to_wstring(dev) + L": " + id.name + L", type " + std::to_wstring(id.kind) +
-                L", " + std::to_wstring(reading.percent) + L"%");
-        return Found{reading, KnownDevice{dev, idx, feature, id.name}};
+            log(L"    index " + std::to_wstring(dev) + L": " + ident.name + L", " + KindName(kind) + L" (type " +
+                std::to_wstring(ident.type) + L"), id " + id + L", " + (reading.estimated ? L"~" : L"") +
+                std::to_wstring(reading.percent) + L"%");
+        return reading;
     }
-    if (log) log(L"    index " + std::to_wstring(dev) + L": no battery feature");
+    if (log) log(L"    index " + std::to_wstring(dev) + L": " + ident.name + L", no battery feature");
     return std::nullopt;
 }
 } // namespace
 
-std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
+std::vector<BatteryReading> ScanLogitech(bool receiversOnly, const LogFn& log)
 {
     auto candidates = Enumerate();
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
@@ -396,18 +390,7 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
 
     if (log) log(L"Found " + std::to_wstring(candidates.size()) + L" HID++ interface(s)");
 
-    // A pointing device wins at once. Otherwise keep the best other reading, used only if no
-    // mouse has ever answered here (then a keyboard's battery would be mistaken for the mouse's).
-    std::optional<Found> best;
-    auto choose = [&](const Found& f) {
-        {
-            std::lock_guard lock(gKnownMutex);
-            gKnown = f.known; // lets the listener recognise this device's events
-        }
-        if (IsPointing(f.reading.kind)) settings::SetQword(kPointingSeenValue, 1);
-        return f.reading;
-    };
-
+    std::vector<BatteryReading> out;
     for (const auto& c : candidates)
     {
         if (log)
@@ -429,11 +412,16 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
         {
             try
             {
-                if (auto f = ReadFrom(d, idx, log))
+                auto r = ReadFrom(d, c.pid, idx, log);
+                if (!r) continue;
+                // Same device over cable and receiver: keep the first (cables come first).
+                bool dup = std::any_of(out.begin(), out.end(), [&](const BatteryReading& e) { return e.id == r->id; });
+                if (dup)
                 {
-                    if (IsPointing(f->reading.kind)) return choose(*f);
-                    if (!best || Rank(f->reading.kind) > Rank(best->reading.kind)) best = f;
+                    if (log) log(L"    (same device as above)");
+                    continue;
                 }
+                out.push_back(*r);
             }
             catch (const std::exception& ex)
             {
@@ -441,16 +429,7 @@ std::optional<BatteryReading> ReadBattery(bool receiversOnly, const LogFn& log)
             }
         }
     }
-
-    if (!best) return std::nullopt;
-    // Unknown type: could be an older mouse, so use it. A keyboard, headset etc. only if this PC
-    // has never had a mouse answer (otherwise the mouse is just asleep right now).
-    if (Rank(best->reading.kind) == 0 && settings::GetQword(kPointingSeenValue, 0) != 0)
-    {
-        if (log) log(L"  only non-mouse devices answered; the mouse is probably asleep");
-        return std::nullopt;
-    }
-    return choose(*best);
+    return out;
 }
 
 // ---------- listener ----------
@@ -505,6 +484,7 @@ struct Port
     OVERLAPPED ov{};
     std::array<BYTE, 20> buf{};
     DWORD len = 0;
+    USHORT pid = 0;
     bool pending = false;
 
     ~Port()
@@ -532,16 +512,27 @@ struct Port
         return true;
     }
 };
-} // namespace
 
-struct Listener::Impl
+class Listener
 {
-    EventFn onEvent;
-    LogFn log;
-    HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE rescan = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    std::thread thread;
+public:
+    Listener(EventFn onEvent, LogFn log) : onEvent_(std::move(onEvent)), log_(std::move(log))
+    {
+        thread_ = std::thread([this] { Run(); });
+    }
+    ~Listener()
+    {
+        SetEvent(stop_);
+        if (thread_.joinable()) thread_.join();
+        CloseHandle(stop_);
+        CloseHandle(rescan_);
+    }
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
 
+    void Rescan() { SetEvent(rescan_); }
+
+private:
     void Run()
     {
         for (;;)
@@ -553,16 +544,17 @@ struct Listener::Impl
                 p->h = OpenOverlapped(c.path);
                 p->ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
                 p->len = c.reportLen;
+                p->pid = c.pid;
                 if (p->h == INVALID_HANDLE_VALUE || !p->ev) continue;
-                if (log) log(L"Listening on PID " + Hex4(c.pid) + (c.reportLen == 7 ? L" short" : L" long"));
-                if (c.receiver && c.reportLen == 7) EnableWirelessNotifications(p->h, log);
+                if (log_) log_(L"Listening on PID " + Hex4(c.pid) + (c.reportLen == 7 ? L" short" : L" long"));
+                if (c.receiver && c.reportLen == 7) EnableWirelessNotifications(p->h, log_);
                 if (p->StartRead()) ports.push_back(std::move(p));
             }
 
             // Wait for reports, a stop request or a device change (max 62 ports).
             for (;;)
             {
-                std::vector<HANDLE> handles{stop, rescan};
+                std::vector<HANDLE> handles{stop_, rescan_};
                 for (auto& p : ports)
                     if (handles.size() < MAXIMUM_WAIT_OBJECTS) handles.push_back(p->ev);
 
@@ -572,7 +564,7 @@ struct Listener::Impl
                 {
                     // Devices changed: reopen everything after things settle.
                     ports.clear();
-                    if (WaitForSingleObject(stop, 1500) == WAIT_OBJECT_0) return;
+                    if (WaitForSingleObject(stop_, 1500) == WAIT_OBJECT_0) return;
                     break;
                 }
                 if (w < WAIT_OBJECT_0 + 2 || w >= WAIT_OBJECT_0 + handles.size()) return; // wait failed
@@ -581,7 +573,7 @@ struct Listener::Impl
                 DWORD got = 0;
                 bool ok = GetOverlappedResult(p.h, &p.ov, &got, FALSE) != 0;
                 p.pending = false;
-                if (ok && got >= 5) Handle(p.buf.data(), got);
+                if (ok && got >= 5) Handle(p.pid, p.buf.data(), got);
                 if (!ok || !p.StartRead())
                 {
                     // Device went away; drop this port and wait for the rescan.
@@ -591,51 +583,60 @@ struct Listener::Impl
         }
     }
 
-    void Handle(const BYTE* r, DWORD n)
+    void Handle(USHORT pid, const BYTE* r, DWORD n)
     {
         std::optional<KnownDevice> known;
         {
             std::lock_guard lock(gKnownMutex);
-            known = gKnown;
+            for (const auto& k : gKnown)
+                if (k.pid == pid && k.dev == r[1]) known = k;
         }
 
         // HID++ 1.0 device connection notification from a receiver.
         if (r[0] == kReportShort && n >= 7 && r[2] == 0x41)
         {
-            BYTE dev = r[1];
-            if (known && known->dev != kWiredIndex && known->dev != dev) return; // some other paired device
             bool linkLost = (r[4] & 0x40) != 0;
-            if (log) log(L"Event: device " + std::to_wstring(dev) + (linkLost ? L" disconnected" : L" connected"));
-            onEvent({linkLost ? HidppEvent::Disconnected : HidppEvent::Connected, {}});
+            if (log_)
+                log_(L"Event: device " + std::to_wstring(r[1]) + (linkLost ? L" disconnected" : L" connected") +
+                     (known ? L" (" + known->name + L")" : L""));
+            if (!linkLost) onEvent_({SourceEvent::Connected, known ? known->id : L"", {}});
+            else if (known) onEvent_({SourceEvent::Disconnected, known->id, {}});
             return;
         }
 
         // HID++ 2.0 battery event: feature index of the battery feature, function 0, software id 0.
-        if (r[0] == kReportLong && n >= 8 && known && r[1] == known->dev && r[2] == known->featIdx && r[3] == 0x00)
+        if (r[0] == kReportLong && n >= 8 && known && r[2] == known->featIdx && r[3] == 0x00)
         {
-            BatteryReading reading = Decode(known->feature, r + 4, known->name);
-            if (log) log(L"Event: battery " + std::to_wstring(reading.percent) + L"%");
-            onEvent({HidppEvent::Battery, reading});
+            BatteryReading reading = hidpp::Decode(known->feature, r + 4, known->name);
+            reading.id = known->id;
+            reading.kind = known->kind;
+            if (log_) log_(L"Event: " + known->name + L" battery " + std::to_wstring(reading.percent) + L"%");
+            onEvent_({SourceEvent::Battery, known->id, reading});
         }
     }
+
+    EventFn onEvent_;
+    LogFn log_;
+    HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE rescan_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::thread thread_; // last: starts after everything above is ready
 };
 
-Listener::Listener(EventFn onEvent, LogFn log) : impl_(std::make_unique<Impl>())
+class LogitechSource : public BatterySource
 {
-    impl_->onEvent = std::move(onEvent);
-    impl_->log = std::move(log);
-    impl_->thread = std::thread([impl = impl_.get()] { impl->Run(); });
-}
+public:
+    LogitechSource(EventFn onEvent, LogFn log) : listener_(std::move(onEvent), std::move(log)) {}
 
-Listener::~Listener()
-{
-    SetEvent(impl_->stop);
-    if (impl_->thread.joinable()) impl_->thread.join();
-    CloseHandle(impl_->stop);
-    CloseHandle(impl_->rescan);
-}
+    const wchar_t* Prefix() const override { return kPrefix; }
+    std::vector<BatteryReading> Scan(const LogFn& log) override { return ScanLogitech(false, log); }
+    void Rescan() override { listener_.Rescan(); }
 
-void Listener::Rescan()
+private:
+    Listener listener_;
+};
+} // namespace
+
+std::shared_ptr<BatterySource> MakeLogitechSource(EventFn onEvent, LogFn log)
 {
-    SetEvent(impl_->rescan);
+    return std::make_shared<LogitechSource>(std::move(onEvent), std::move(log));
 }

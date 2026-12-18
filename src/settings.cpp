@@ -59,4 +59,23 @@ void SetQword(const wchar_t* name, uint64_t value)
 {
     RegSetKeyValueW(HKEY_CURRENT_USER, kKey, name, REG_QWORD, &value, sizeof(value));
 }
+
+std::wstring GetString(const wchar_t* name)
+{
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kKey, name, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
+        size < sizeof(wchar_t))
+        return {};
+    std::wstring s(size / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, kKey, name, RRF_RT_REG_SZ, nullptr, s.data(), &size) != ERROR_SUCCESS)
+        return {};
+    s.resize(wcsnlen(s.c_str(), s.size()));
+    return s;
+}
+
+void SetString(const wchar_t* name, const std::wstring& value)
+{
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, name, REG_SZ, value.c_str(),
+                    static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+}
 } // namespace settings
