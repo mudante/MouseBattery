@@ -38,4 +38,9 @@ public:
 
     // USB devices or power state changed: reopen live connections (if the source keeps any).
     virtual void Rescan() {}
+
+    // Which of this source's devices sends input through the USB device with this vendor and
+    // product id (seen via raw input), or empty if none or it can't tell (e.g. two devices on
+    // one receiver). Only devices a scan has read are known. Any thread.
+    virtual std::wstring IdForInput(unsigned short /*vid*/, unsigned short /*pid*/) const { return {}; }
 };
