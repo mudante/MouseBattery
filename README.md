@@ -16,7 +16,8 @@ Prefer digits? Switch **Icon style** to **Number** in the right-click menu for a
 | **Number**, light taskbar | <img src="docs/icons/number-light-100.png" width="40"> | <img src="docs/icons/number-light-80.png" width="40"> | <img src="docs/icons/number-light-55.png" width="40"> | <img src="docs/icons/number-light-30.png" width="40"> | <img src="docs/icons/number-light-15.png" width="40"> | <img src="docs/icons/number-light-3.png" width="40"> | <img src="docs/icons/number-light-charging.png" width="40"> | <img src="docs/icons/number-light-charging-low.png" width="40"> | <img src="docs/icons/number-light-full.png" width="40"> | <img src="docs/icons/number-light-notfound.png" width="40"> |
 
 - **Green:** above 35 %. **Orange:** 16 – 35 %. **Red:** 15 % or less.
-- **Blue:** charging (the battery style adds a lightning bolt). Blue without a bolt, or **F** in the number style, means fully charged on the cable.
+- **Blue:** charging (the battery style adds a lightning bolt). Blue without a bolt means fully charged on the cable.
+- **F** in the number style means 100 %: green on battery, blue when fully charged on the cable.
 - **Grey:** the mouse is asleep, switched off, or not found.
 
 The pictures are rendered by the app itself (`MouseBattery.exe --preview`), enlarged from the 16 × 16 pixel tray icon.
@@ -25,7 +26,7 @@ The pictures are rendered by the app itself (`MouseBattery.exe --preview`), enla
 
 - **Low-battery warning:** a Windows notification when the battery drops to 20 % (change it or turn it off under **Low battery warning** in the menu), and a last one at 5 %. Each fires once per discharge. Do Not Disturb holds them back.
 - **Time left:** after about 2 hours of use and a 3 % drop, the tooltip estimates how long the battery will last (until then it shows *Estimating time left…*). Only time the mouse is actually awake counts, so leaving it asleep overnight doesn't skew it. It resets when you charge.
-- **Instant updates:** the icon changes as soon as the mouse wakes up, goes to sleep, reports a new level, or a receiver or cable is plugged in or out.
+- **Instant updates:** the icon changes as soon as the mouse wakes up, goes to sleep, reports a new level, or a receiver or cable is plugged in or out. When the PC wakes from sleep it reconnects and reads the level again within a few seconds.
 
 ## Download & use
 
@@ -41,6 +42,8 @@ Settings are stored per user under `HKCU\Software\MouseBattery`.
 **Start with Windows** creates a Task Scheduler task (*MouseBattery (your user name)*) that starts the app as soon as you sign in. Apps in Windows' normal startup list are started about 10 seconds later, one after another. If the task can't be created, it falls back to that startup list. Untick it to remove the task again.
 
 **Updates:** the app never checks on its own. **Check for updates…** asks GitHub for the latest release and, if there's a newer one, offers to install it: it downloads the new `MouseBattery.exe` into the same folder, checks it (a Windows program of the expected version, with the SHA-256 checksum GitHub reports), swaps it in place of the old file and restarts. The file keeps its name and folder, so Start with Windows and the tray pin keep working. If anything goes wrong, the old version stays and it offers the download page instead.
+
+**Removing it:** untick **Start with Windows** first (that also removes its startup task), then **Quit** and delete `MouseBattery.exe`. Its settings can be removed by deleting `HKCU\Software\MouseBattery` in the Registry Editor. If you delete the exe while Start with Windows is still on, the startup task stays behind; delete *MouseBattery (your user name)* in Task Scheduler.
 
 ## Compatibility
 
