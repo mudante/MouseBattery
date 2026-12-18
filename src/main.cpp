@@ -106,6 +106,7 @@ struct App
     std::vector<std::shared_ptr<BatterySource>> sources;
 
     ActivityFilter activity;                                   // which input device is in use
+    bool listeningForInput = false;                            // only while "Automatic" is selected
     std::map<HANDLE, std::pair<USHORT, USHORT>> inputDevices;  // raw input handle -> vendor/product id
 
     bool checkingUpdate = false; // checking or installing; the menu item is greyed meanwhile
@@ -285,6 +286,8 @@ void Show()
     }
 }
 
+void ListenForInput(bool on);
+
 // After any change to the devices: remember them and update the icon.
 void DevicesChanged()
 {
@@ -292,6 +295,7 @@ void DevicesChanged()
     settings::SetString(kSelectedValue, g.devices.SelectedSetting());
     settings::SetQword(kPointingSeenValue, g.devices.PointingSeen() ? 1 : 0);
     if (g.scannedOnce) Show();
+    ListenForInput(g.devices.IsAutomatic()); // only "Automatic" follows the device in use
 }
 
 // Low-battery warnings: once at the chosen level and once at 5%, per discharge, for every device
@@ -426,6 +430,9 @@ void OnRawInput(HRAWINPUT input)
 
 void ListenForInput(bool on)
 {
+    if (on == g.listeningForInput) return;
+    g.listeningForInput = on;
+    if (on) g.activity.Forget(); // the device in use now takes over with its next burst
     // Mice, joysticks and gamepads; INPUTSINK = also while another app has the focus.
     RAWINPUTDEVICE rid[3] = {
         {0x01, 0x02, static_cast<DWORD>(on ? RIDEV_INPUTSINK : RIDEV_REMOVE), on ? g.hwnd : nullptr},
@@ -1038,7 +1045,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.sources.push_back(MakeLogitechSource(post));
     g.sources.push_back(MakeXboxSource(post));
     Refresh();
-    ListenForInput(true);
+    ListenForInput(g.devices.IsAutomatic());
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0)
