@@ -21,6 +21,7 @@
 
 #include "decode.h"
 #include "text.h"
+#include "winutil.h"
 #include "hidpp.h"
 
 #pragma comment(lib, "setupapi.lib")
@@ -104,16 +105,16 @@ std::vector<Candidate> Enumerate()
         if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, detail, need, nullptr, nullptr)) continue;
 
         // Zero access rights: enough to query attributes/caps of any HID collection.
-        HANDLE h = CreateFileW(detail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                               OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) continue;
+        UniqueHandle h(CreateFileW(detail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, 0, nullptr));
+        if (!h) continue;
 
         HIDD_ATTRIBUTES attr{sizeof(attr)};
         USHORT len = 0;
-        if (HidD_GetAttributes(h, &attr) && attr.VendorID == kLogitechVid)
+        if (HidD_GetAttributes(h.get(), &attr) && attr.VendorID == kLogitechVid)
         {
             PHIDP_PREPARSED_DATA pp = nullptr;
-            if (HidD_GetPreparsedData(h, &pp))
+            if (HidD_GetPreparsedData(h.get(), &pp))
             {
                 HIDP_CAPS caps{};
                 if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS && caps.UsagePage >= 0xFF00 &&
@@ -123,7 +124,6 @@ std::vector<Candidate> Enumerate()
                 HidD_FreePreparsedData(pp);
             }
         }
-        CloseHandle(h);
 
         if (len) out.push_back({detail->DevicePath, attr.ProductID, Contains(kReceiverPids, attr.ProductID), len});
     }
@@ -137,10 +137,10 @@ std::vector<Candidate> Enumerate()
     return out;
 }
 
-HANDLE OpenOverlapped(const std::wstring& path)
+UniqueHandle OpenOverlapped(const std::wstring& path)
 {
-    return CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                       OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    return UniqueHandle(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
 }
 
 enum class IoResult { Ok, Timeout, Error };
@@ -175,17 +175,9 @@ IoResult SyncIo(HANDLE h, HANDLE ev, bool write, BYTE* buf, DWORD len, DWORD tim
 class Device
 {
 public:
-    explicit Device(const std::wstring& path)
-        : h_(OpenOverlapped(path)), ev_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
-    ~Device()
-    {
-        if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_);
-        if (ev_) CloseHandle(ev_);
-    }
-    Device(const Device&) = delete;
-    Device& operator=(const Device&) = delete;
+    explicit Device(const std::wstring& path) : h_(OpenOverlapped(path)), ev_(MakeEvent(true)) {}
 
-    bool IsOpen() const { return h_ != INVALID_HANDLE_VALUE && ev_; }
+    bool IsOpen() const { return h_ && ev_; }
 
     // Sends a long HID++ 2.0 request and returns the 16 payload bytes of the matching reply.
     std::array<BYTE, 16> Request(BYTE dev, BYTE featIdx, BYTE func, std::initializer_list<BYTE> args = {})
@@ -199,7 +191,7 @@ public:
         for (BYTE a : args)
             if (i < tx.size()) tx[i++] = a;
 
-        if (SyncIo(h_, ev_, true, tx.data(), 20, 1000) != IoResult::Ok) throw std::runtime_error("write failed");
+        if (SyncIo(h_.get(), ev_.get(), true, tx.data(), 20, 1000) != IoResult::Ok) throw std::runtime_error("write failed");
 
         ULONGLONG deadline = GetTickCount64() + kReplyTimeoutMs;
         std::array<BYTE, 20> rx{};
@@ -208,7 +200,7 @@ public:
             ULONGLONG now = GetTickCount64();
             if (now >= deadline) throw NoReply();
 
-            switch (SyncIo(h_, ev_, false, rx.data(), 20, static_cast<DWORD>(deadline - now)))
+            switch (SyncIo(h_.get(), ev_.get(), false, rx.data(), 20, static_cast<DWORD>(deadline - now)))
             {
             case IoResult::Timeout: throw NoReply();
             case IoResult::Error: throw std::runtime_error("read failed");
@@ -233,8 +225,8 @@ public:
     }
 
 private:
-    HANDLE h_;
-    HANDLE ev_;
+    UniqueHandle h_;
+    UniqueHandle ev_;
 };
 
 BYTE GetFeatureIndex(Device& d, BYTE dev, USHORT feature)
@@ -434,8 +426,9 @@ namespace
 // so it reports devices going on/offline. Read-modify-write keeps any other flags set.
 void EnableWirelessNotifications(HANDLE h, const LogFn& log)
 {
-    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ev) return;
+    UniqueHandle event = MakeEvent(true);
+    if (!event) return;
+    HANDLE ev = event.get();
 
     std::array<BYTE, 7> tx{kReportShort, kReceiverIndex, 0x81, 0x00, 0, 0, 0}; // GET_REGISTER 0x00
     std::array<BYTE, 7> rx{};
@@ -455,26 +448,23 @@ void EnableWirelessNotifications(HANDLE h, const LogFn& log)
     if (!got)
     {
         if (log) log(L"  could not read receiver notification flags");
-        CloseHandle(ev);
         return;
     }
     if (rx[5] & 0x01)
     {
         if (log) log(L"  receiver notifications already on");
-        CloseHandle(ev);
         return;
     }
 
     tx = {kReportShort, kReceiverIndex, 0x80, 0x00, rx[4], static_cast<BYTE>(rx[5] | 0x01), rx[6]}; // SET_REGISTER
     bool ok = SyncIo(h, ev, true, tx.data(), 7, 1000) == IoResult::Ok;
     if (log) log(ok ? L"  receiver notifications enabled" : L"  could not enable receiver notifications");
-    CloseHandle(ev);
 }
 
 struct Port
 {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    HANDLE ev = nullptr;
+    UniqueHandle h;
+    UniqueHandle ev;
     OVERLAPPED ov{};
     std::array<BYTE, 20> buf{};
     DWORD len = 0;
@@ -483,25 +473,21 @@ struct Port
 
     ~Port()
     {
-        if (h != INVALID_HANDLE_VALUE)
+        // A read still in progress writes into ov and buf: finish it before they go away.
+        if (h && pending)
         {
-            if (pending)
-            {
-                DWORD got;
-                CancelIoEx(h, &ov);
-                GetOverlappedResult(h, &ov, &got, TRUE);
-            }
-            CloseHandle(h);
+            DWORD got;
+            CancelIoEx(h.get(), &ov);
+            GetOverlappedResult(h.get(), &ov, &got, TRUE);
         }
-        if (ev) CloseHandle(ev);
     }
 
     bool StartRead()
     {
         ov = {};
-        ov.hEvent = ev;
-        ResetEvent(ev);
-        if (!ReadFile(h, buf.data(), len, nullptr, &ov) && GetLastError() != ERROR_IO_PENDING) return false;
+        ov.hEvent = ev.get();
+        ResetEvent(ev.get());
+        if (!ReadFile(h.get(), buf.data(), len, nullptr, &ov) && GetLastError() != ERROR_IO_PENDING) return false;
         pending = true;
         return true;
     }
@@ -516,15 +502,13 @@ public:
     }
     ~Listener()
     {
-        SetEvent(stop_);
+        SetEvent(stop_.get());
         if (thread_.joinable()) thread_.join();
-        CloseHandle(stop_);
-        CloseHandle(rescan_);
     }
     Listener(const Listener&) = delete;
     Listener& operator=(const Listener&) = delete;
 
-    void Rescan() { SetEvent(rescan_); }
+    void Rescan() { SetEvent(rescan_.get()); }
 
 private:
     void Run()
@@ -536,21 +520,21 @@ private:
             {
                 auto p = std::make_unique<Port>();
                 p->h = OpenOverlapped(c.path);
-                p->ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                p->ev = MakeEvent(true);
                 p->len = c.reportLen;
                 p->pid = c.pid;
-                if (p->h == INVALID_HANDLE_VALUE || !p->ev) continue;
+                if (!p->h || !p->ev) continue;
                 if (log_) log_(L"Listening on PID " + text::Hex4(c.pid) + (c.reportLen == 7 ? L" short" : L" long"));
-                if (c.receiver && c.reportLen == 7) EnableWirelessNotifications(p->h, log_);
+                if (c.receiver && c.reportLen == 7) EnableWirelessNotifications(p->h.get(), log_);
                 if (p->StartRead()) ports.push_back(std::move(p));
             }
 
             // Wait for reports, a stop request or a device change (max 62 ports).
             for (;;)
             {
-                std::vector<HANDLE> handles{stop_, rescan_};
+                std::vector<HANDLE> handles{stop_.get(), rescan_.get()};
                 for (auto& p : ports)
-                    if (handles.size() < MAXIMUM_WAIT_OBJECTS) handles.push_back(p->ev);
+                    if (handles.size() < MAXIMUM_WAIT_OBJECTS) handles.push_back(p->ev.get());
 
                 DWORD w = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
                 if (w == WAIT_OBJECT_0) return; // stop (ports clean up via destructors)
@@ -558,14 +542,14 @@ private:
                 {
                     // Devices changed: reopen everything after things settle.
                     ports.clear();
-                    if (WaitForSingleObject(stop_, 1500) == WAIT_OBJECT_0) return;
+                    if (WaitForSingleObject(stop_.get(), 1500) == WAIT_OBJECT_0) return;
                     break;
                 }
                 if (w < WAIT_OBJECT_0 + 2 || w >= WAIT_OBJECT_0 + handles.size()) return; // wait failed
 
                 Port& p = *ports[w - WAIT_OBJECT_0 - 2];
                 DWORD got = 0;
-                bool ok = GetOverlappedResult(p.h, &p.ov, &got, FALSE) != 0;
+                bool ok = GetOverlappedResult(p.h.get(), &p.ov, &got, FALSE) != 0;
                 p.pending = false;
                 if (ok && got >= 5) Handle(p.pid, p.buf.data(), got);
                 if (!ok || !p.StartRead())
@@ -611,8 +595,8 @@ private:
 
     EventFn onEvent_;
     LogFn log_;
-    HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE rescan_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    UniqueHandle stop_ = MakeEvent(true);
+    UniqueHandle rescan_ = MakeEvent(false);
     std::thread thread_; // last: starts after everything above is ready
 };
 

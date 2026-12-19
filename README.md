@@ -83,7 +83,8 @@ Project layout:
 | `src/main.cpp` | Tray icon, menu, notifications, startup |
 | `src/text.*` | What the tooltip, menu and notifications say |
 | `src/diagnostics.*` | The `--probe`, `--listen`, `--preview` ... command-line checks |
-| `src/activity.*` | Which mouse or controller is in use (for **Automatic**) |
+| `src/probes.*` | What Windows reports about controllers and input (`--probe-controllers`, `--probe-input`) |
+| `src/activity.h` | Which mouse or controller is in use (for **Automatic**) |
 | `src/devices.*` | All known devices and which one the tray shows |
 | `src/source.h`, `src/battery.h` | What every battery source (brand) provides |
 | `src/hidpp.*` | Logitech source: HID++ battery reads and live events |

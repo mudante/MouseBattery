@@ -107,9 +107,17 @@ struct App
     bool checkingUpdate = false; // checking or installing; the menu item is greyed meanwhile
     bool installing = false;
     UpdateCheck pendingUpdate;
-    HANDLE mutex = nullptr;
+    UniqueHandle mutex; // single-instance lock, held while running
     DWORD displayState = 1; // last GUID_CONSOLE_DISPLAY_STATE: 0 off, 1 on, 2 dimmed
 } g;
+
+// Lets another copy start (after a self-update, or once this one exits).
+void ReleaseInstanceLock()
+{
+    if (!g.mutex) return;
+    ReleaseMutex(g.mutex.get());
+    g.mutex.reset();
+}
 
 // ---------- dialogs ----------
 
@@ -434,12 +442,7 @@ void OnInstallResult(const InstallResult& r)
     }
 
     // Let the new version take over: free the single-instance lock, start it, and exit.
-    if (g.mutex)
-    {
-        ReleaseMutex(g.mutex);
-        CloseHandle(g.mutex);
-        g.mutex = nullptr;
-    }
+    ReleaseInstanceLock();
     std::wstring cmd = L"\"" + ExePath() + L"\" --updated";
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
@@ -690,14 +693,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     // Single instance (same name as v1, so the two can't run at the same time).
     // After a self-update the previous version may still be closing: wait for it briefly.
-    g.mutex = CreateMutexW(nullptr, FALSE, kMutexName);
+    g.mutex.reset(CreateMutexW(nullptr, FALSE, kMutexName));
     if (!g.mutex) return 0;
-    DWORD wait = WaitForSingleObject(g.mutex, updated ? 10'000 : 0);
-    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED)
-    {
-        CloseHandle(g.mutex);
-        return 0;
-    }
+    DWORD wait = WaitForSingleObject(g.mutex.get(), updated ? 10'000 : 0);
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return 0; // another copy is running
     if (updated) std::thread(CleanUpAfterUpdate).detach();
     std::thread(autostart::MigrateToTask).detach(); // older versions used the slower Run entry
 
@@ -744,10 +743,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (devNotify) UnregisterDeviceNotification(devNotify);
     if (displayNotify) UnregisterPowerSettingNotification(displayNotify);
     if (g.icon) DestroyIcon(g.icon);
-    if (g.mutex)
-    {
-        ReleaseMutex(g.mutex);
-        CloseHandle(g.mutex);
-    }
+    ReleaseInstanceLock();
     return 0;
 }

@@ -1,8 +1,6 @@
 #pragma once
 #include <cstdint>
 
-#include "source.h"
-
 // Which mouse or controller was used last, so "Automatic" in the Devices menu can follow it.
 
 // Decides when input from another device means it's now the one in use. A bump of the mouse or
@@ -42,9 +40,3 @@ private:
     uint64_t start_ = 0;
     int count_ = 0;
 };
-
-// Diagnostics: for `seconds`, logs which mice and game controllers send input while this app is
-// in the background, through raw input (mice and HID game controllers), XInput and
-// Windows.Gaming.Input. Logs only *which* device and how often, never keys or positions.
-// Blocking (runs its own hidden window and message loop).
-void ProbeInput(int seconds, const LogFn& log);

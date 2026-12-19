@@ -7,12 +7,12 @@
 #include <string>
 #include <vector>
 
-#include "activity.h"
 #include "autostart.h"
 #include "devices.h"
 #include "diagnostics.h"
 #include "hidpp.h"
 #include "icons.h"
+#include "probes.h"
 #include "settings.h"
 #include "text.h"
 #include "update.h"

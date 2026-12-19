@@ -41,12 +41,10 @@ std::wstring ClockPrefix()
 
 bool WriteFileBytes(const std::wstring& path, const std::string& data)
 {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
+    UniqueHandle f(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!f) return false;
     DWORD written = 0;
-    bool ok = WriteFile(f, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
-    CloseHandle(f);
-    return ok;
+    return WriteFile(f.get(), data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
 }
 
 bool WriteUtf8File(const std::wstring& path, const std::wstring& text)
