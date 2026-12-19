@@ -1,32 +1,37 @@
 #pragma once
 #include <cstdint>
 #include <optional>
-#include <string>
+
+// What a drain tracker remembers across restarts (settings::LoadDrain / SaveDrain).
+struct DrainState
+{
+    bool active = false;   // in a discharge cycle (since the last charge, or since first seen)
+    int startPercent = 0;  // level when the cycle started
+    int lastPercent = 0;   // last level seen in the cycle
+    uint64_t activeSec = 0; // time in use during the cycle
+};
 
 // Estimates hours of use left from how fast a device's battery drains while it's in use.
-// Only time with the device awake counts (gaps longer than kMaxGapSec between readings, e.g.
-// device asleep or PC off, are skipped). Survives restarts via the registry; resets on charge.
-// One tracker per device, saved under names that include the device id.
+// Only time with the device awake counts: gaps longer than kMaxGapSec between readings (device
+// asleep, PC off) and the time across a restart are skipped. Resets on charge. One per device.
+// Pure logic: the caller passes the time and saves State() when OnReading says it changed.
 class DrainTracker
 {
 public:
-    explicit DrainTracker(std::wstring deviceId = L"");
+    static constexpr uint64_t kMaxGapSec = 10 * 60;      // readings come at least every 5 min while awake
+    static constexpr int kMinDropPercent = 3;            // need this much drop ...
+    static constexpr uint64_t kMinActiveSec = 2 * 3600;  // ... over this much use before estimating
 
-    // adoptLegacy: if this device has no saved data yet, take over the single-device data that
-    // versions before 2.7 saved (once, for the first mouse), so its estimate isn't lost.
-    void Load(bool adoptLegacy);
-    void OnReading(int percent, bool charging);
-    void OnDisconnected(); // device asleep/unreachable: don't count the time until it's back
+    explicit DrainTracker(const DrainState& saved = {}) : state_(saved) {}
+
+    // A reading at `now` (FILETIME units: 100 ns). Returns true if State() changed.
+    bool OnReading(int percent, bool charging, uint64_t now);
+    void OnDisconnected() { lastTime_ = 0; } // asleep/unreachable: don't count the time until it's back
     std::optional<double> HoursLeft(int percent) const;
 
-private:
-    void Save() const;
-    std::wstring Name(const wchar_t* what) const;
+    const DrainState& State() const { return state_; }
 
-    std::wstring id_;
-    bool active_ = false;
-    int startPercent_ = 0;
-    int lastPercent_ = 0;
-    uint64_t activeSec_ = 0;
-    uint64_t lastTime_ = 0; // FILETIME of last reading in the chain, 0 = chain broken
+private:
+    DrainState state_;
+    uint64_t lastTime_ = 0; // time of the last reading in the chain, 0 = chain broken
 };

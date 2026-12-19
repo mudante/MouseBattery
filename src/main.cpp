@@ -210,8 +210,8 @@ PerDevice& Per(const std::wstring& id, DeviceKind kind)
     auto it = g.per.find(id);
     if (it == g.per.end())
     {
-        it = g.per.emplace(id, PerDevice{DrainTracker(id)}).first;
-        it->second.drain.Load(IsPointing(kind)); // the first mouse takes over the estimate from before 2.7
+        // The first mouse takes over the estimate saved by versions before 2.7.
+        it = g.per.emplace(id, PerDevice{DrainTracker(settings::LoadDrain(id, IsPointing(kind)))}).first;
     }
     return it->second;
 }
@@ -258,7 +258,11 @@ void CheckLowBattery(const BatteryReading& r)
 // Every new reading of a device, from a scan or announced by the device, goes through here.
 void Track(const BatteryReading& r)
 {
-    if (!r.coarse) Per(r.id, r.kind).drain.OnReading(r.percent, r.charging || r.full);
+    if (!r.coarse)
+    {
+        DrainTracker& drain = Per(r.id, r.kind).drain;
+        if (drain.OnReading(r.percent, r.charging || r.full, NowFileTime())) settings::SaveDrain(r.id, drain.State());
+    }
     CheckLowBattery(r);
 }
 
