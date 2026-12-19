@@ -8,6 +8,41 @@
 
 // Small Windows helpers shared by the app and its diagnostics.
 
+// A kernel handle (file, event, mutex, ...) that is closed when this goes away. Empty for nullptr
+// and for INVALID_HANDLE_VALUE (what CreateFile returns on failure), so `if (!h)` checks both.
+class UniqueHandle
+{
+public:
+    UniqueHandle() = default;
+    explicit UniqueHandle(HANDLE h) { reset(h); }
+    ~UniqueHandle() { reset(); }
+    UniqueHandle(UniqueHandle&& o) noexcept : h_(std::exchange(o.h_, nullptr)) {}
+    UniqueHandle& operator=(UniqueHandle&& o) noexcept
+    {
+        if (this != &o) reset(std::exchange(o.h_, nullptr));
+        return *this;
+    }
+    UniqueHandle(const UniqueHandle&) = delete;
+    UniqueHandle& operator=(const UniqueHandle&) = delete;
+
+    HANDLE get() const { return h_; }
+    explicit operator bool() const { return h_ != nullptr; }
+    void reset(HANDLE h = nullptr)
+    {
+        if (h_) CloseHandle(h_);
+        h_ = h == INVALID_HANDLE_VALUE ? nullptr : h;
+    }
+
+private:
+    HANDLE h_ = nullptr;
+};
+
+// An unnamed event, initially not set.
+inline UniqueHandle MakeEvent(bool manualReset)
+{
+    return UniqueHandle(CreateEventW(nullptr, manualReset ? TRUE : FALSE, FALSE, nullptr));
+}
+
 // Full path of the running exe, and its folder (ending in a backslash).
 std::wstring ExePath();
 std::wstring ExeDir();

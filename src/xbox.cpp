@@ -1,7 +1,6 @@
-// Xbox controllers: battery through XInput and Windows.Gaming.Input.
+// Xbox controllers: battery through Windows.Gaming.Input.
 
 #include <windows.h>
-#include <Xinput.h>
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -16,156 +15,14 @@
 #include <vector>
 
 #include "decode.h"
-#include "text.h"
+#include "winutil.h"
 #include "xbox.h"
 
-#pragma comment(lib, "xinput.lib")
 #pragma comment(lib, "windowsapp.lib")
 
 namespace
 {
 namespace wgi = winrt::Windows::Gaming::Input;
-namespace power = winrt::Windows::Devices::Power;
-
-const wchar_t* BatteryTypeName(BYTE t)
-{
-    switch (t)
-    {
-    case BATTERY_TYPE_DISCONNECTED: return L"disconnected";
-    case BATTERY_TYPE_WIRED: return L"wired (no battery)";
-    case BATTERY_TYPE_ALKALINE: return L"alkaline (AA)";
-    case BATTERY_TYPE_NIMH: return L"NiMH (rechargeable)";
-    case BATTERY_TYPE_UNKNOWN: return L"unknown";
-    default: return L"?";
-    }
-}
-
-const wchar_t* BatteryLevelName(BYTE l)
-{
-    switch (l)
-    {
-    case BATTERY_LEVEL_EMPTY: return L"empty";
-    case BATTERY_LEVEL_LOW: return L"low";
-    case BATTERY_LEVEL_MEDIUM: return L"medium";
-    case BATTERY_LEVEL_FULL: return L"full";
-    default: return L"?";
-    }
-}
-
-std::wstring Opt(const winrt::Windows::Foundation::IReference<int32_t>& v)
-{
-    return v ? std::to_wstring(v.Value()) : L"(none)";
-}
-
-const wchar_t* StatusName(winrt::Windows::System::Power::BatteryStatus s)
-{
-    using winrt::Windows::System::Power::BatteryStatus;
-    switch (s)
-    {
-    case BatteryStatus::NotPresent: return L"not present";
-    case BatteryStatus::Discharging: return L"discharging";
-    case BatteryStatus::Idle: return L"idle";
-    case BatteryStatus::Charging: return L"charging";
-    default: return L"?";
-    }
-}
-
-void LogReport(const power::BatteryReport& r, const LogFn& log)
-{
-    if (!r)
-    {
-        log(L"      battery report: none");
-        return;
-    }
-    log(L"      battery report: status " + std::wstring(StatusName(r.Status())) + L", remaining " +
-        Opt(r.RemainingCapacityInMilliwattHours()) + L" mWh, full " + Opt(r.FullChargeCapacityInMilliwattHours()) +
-        L" mWh, design " + Opt(r.DesignCapacityInMilliwattHours()) + L" mWh, rate " +
-        Opt(r.ChargeRateInMilliwatts()) + L" mW");
-    auto rem = r.RemainingCapacityInMilliwattHours();
-    auto full = r.FullChargeCapacityInMilliwattHours();
-    if (rem && full && full.Value() > 0)
-        log(L"      -> " + std::to_wstring(rem.Value() * 100 / full.Value()) + L" %");
-}
-
-void ProbeXInput(const LogFn& log)
-{
-    log(L"XInput:");
-    for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i)
-    {
-        XINPUT_STATE st{};
-        DWORD res = XInputGetState(i, &st);
-        if (res != ERROR_SUCCESS)
-        {
-            log(L"  slot " + std::to_wstring(i) + L": not connected");
-            continue;
-        }
-        XINPUT_CAPABILITIES caps{};
-        XInputGetCapabilities(i, 0, &caps);
-        log(L"  slot " + std::to_wstring(i) + L": connected, type " + std::to_wstring(caps.Type) + L" subtype " +
-            std::to_wstring(caps.SubType) + L", flags 0x" + text::Hex4(caps.Flags) +
-            ((caps.Flags & XINPUT_CAPS_WIRELESS) ? L" (wireless)" : L""));
-        for (BYTE devType : {static_cast<BYTE>(BATTERY_DEVTYPE_GAMEPAD), static_cast<BYTE>(BATTERY_DEVTYPE_HEADSET)})
-        {
-            XINPUT_BATTERY_INFORMATION bi{};
-            DWORD br = XInputGetBatteryInformation(i, devType, &bi);
-            log(std::wstring(L"    battery (") + (devType == BATTERY_DEVTYPE_GAMEPAD ? L"gamepad" : L"headset") +
-                L"): " +
-                (br == ERROR_SUCCESS ? std::wstring(BatteryTypeName(bi.BatteryType)) + L", level " +
-                                           BatteryLevelName(bi.BatteryLevel) + L" (" +
-                                           std::to_wstring(bi.BatteryLevel) + L")"
-                                     : L"error " + std::to_wstring(br)));
-        }
-    }
-}
-
-void ProbeWgi(const LogFn& log)
-{
-    log(L"Windows.Gaming.Input:");
-    try
-    {
-        // The lists fill in shortly after first use: touch them, wait, then read.
-        (void)wgi::RawGameController::RawGameControllers();
-        (void)wgi::Gamepad::Gamepads();
-        Sleep(2000);
-
-        auto raws = wgi::RawGameController::RawGameControllers();
-        log(L"  raw game controllers: " + std::to_wstring(raws.Size()));
-        for (const auto& c : raws)
-        {
-            log(L"    \"" + std::wstring(c.DisplayName()) + L"\" VID " + text::Hex4(c.HardwareVendorId()) + L" PID " +
-                text::Hex4(c.HardwareProductId()) + (c.IsWireless() ? L", wireless" : L", wired"));
-            log(L"      id: " + std::wstring(c.NonRoamableId()));
-            try { LogReport(c.TryGetBatteryReport(), log); }
-            catch (const winrt::hresult_error& e) { log(L"      battery report failed: " + std::wstring(e.message())); }
-        }
-
-        auto pads = wgi::Gamepad::Gamepads();
-        log(L"  gamepads: " + std::to_wstring(pads.Size()));
-        for (const auto& p : pads)
-        {
-            log(std::wstring(L"    gamepad") + (p.IsWireless() ? L", wireless" : L", wired"));
-            try { LogReport(p.TryGetBatteryReport(), log); }
-            catch (const winrt::hresult_error& e) { log(L"      battery report failed: " + std::wstring(e.message())); }
-        }
-    }
-    catch (const winrt::hresult_error& e)
-    {
-        log(L"  failed: " + std::wstring(e.message()));
-    }
-}
-} // namespace
-
-void ProbeControllers(const LogFn& log)
-{
-    try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) {}
-    ProbeXInput(log);
-    ProbeWgi(log);
-}
-
-// ---------- source ----------
-
-namespace
-{
 constexpr wchar_t kPrefix[] = L"xbox:";
 constexpr DWORD kCheckMs = 30'000;      // levels: controllers don't announce changes
 constexpr DWORD kFirstListMs = 2'000;   // the controller list fills in shortly after first use
@@ -199,23 +56,20 @@ public:
     }
     ~XboxSource() override
     {
-        SetEvent(stop_);
+        SetEvent(stop_.get());
         if (thread_.joinable()) thread_.join();
-        CloseHandle(stop_);
-        CloseHandle(wake_);
-        CloseHandle(ready_);
     }
 
     const wchar_t* Prefix() const override { return kPrefix; }
 
     std::vector<BatteryReading> Scan(const LogFn&) override
     {
-        WaitForSingleObject(ready_, kFirstListMs + 2'000); // right after start: wait for the first read
+        WaitForSingleObject(ready_.get(), kFirstListMs + 2'000); // right after start: wait for the first read
         std::lock_guard lock(mutex_);
         return current_;
     }
 
-    void Rescan() override { SetEvent(wake_); }
+    void Rescan() override { SetEvent(wake_.get()); }
 
     // Controllers send raw input under their own vendor/product id (e.g. 045E/0B12 on the
     // Xbox Wireless Adapter). Two identical controllers can't be told apart: then nothing.
@@ -249,7 +103,7 @@ private:
             wgi::RawGameController::RawGameControllerRemoved_revoker removed;
             try
             {
-                HANDLE wake = wake_;
+                HANDLE wake = wake_.get();
                 added = wgi::RawGameController::RawGameControllerAdded(
                     winrt::auto_revoke, [wake](auto&&, auto&&) { SetEvent(wake); });
                 removed = wgi::RawGameController::RawGameControllerRemoved(
@@ -264,12 +118,12 @@ private:
             DWORD wait = kFirstListMs;
             for (;;)
             {
-                HANDLE handles[] = {stop_, wake_};
+                HANDLE handles[] = {stop_.get(), wake_.get()};
                 DWORD w = WaitForMultipleObjects(2, handles, FALSE, wait);
                 if (w == WAIT_OBJECT_0) break;
-                if (w == WAIT_OBJECT_0 + 1 && WaitForSingleObject(stop_, kAfterChangeMs) == WAIT_OBJECT_0) break;
+                if (w == WAIT_OBJECT_0 + 1 && WaitForSingleObject(stop_.get(), kAfterChangeMs) == WAIT_OBJECT_0) break;
                 Check();
-                SetEvent(ready_);
+                SetEvent(ready_.get());
                 wait = kCheckMs;
             }
         }
@@ -331,9 +185,9 @@ private:
 
     EventFn onEvent_;
     LogFn log_;
-    HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    HANDLE ready_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    UniqueHandle stop_ = MakeEvent(true);
+    UniqueHandle wake_ = MakeEvent(false);
+    UniqueHandle ready_ = MakeEvent(true);
     mutable std::mutex mutex_;
     std::vector<BatteryReading> current_;
     std::vector<Hardware> hardware_;

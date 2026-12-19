@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "icons.h"
+#include "winutil.h"
 
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -218,12 +219,19 @@ HICON MakeTrayIcon(const BatteryReading* r, settings::IconStyle style, bool ligh
 
 bool WriteIconPreview(const std::wstring& path, int size)
 {
+    auto sample = [](int percent, bool charging = false, bool full = false) {
+        BatteryReading r;
+        r.percent = percent;
+        r.charging = charging;
+        r.full = full;
+        return std::optional<BatteryReading>(r);
+    };
     std::vector<std::optional<BatteryReading>> samples;
-    for (int p : {100, 80, 55, 30, 15, 3}) samples.push_back(BatteryReading{L"", p, false, false, false, 0});
-    samples.push_back(BatteryReading{L"", 60, true, false, false, 0});  // charging
-    samples.push_back(BatteryReading{L"", 10, true, false, false, 0});  // charging, low
-    samples.push_back(BatteryReading{L"", 100, false, true, false, 0}); // full on cable
-    samples.push_back(std::nullopt);                                    // not found
+    for (int p : {100, 80, 55, 30, 15, 3}) samples.push_back(sample(p));
+    samples.push_back(sample(60, true));         // charging
+    samples.push_back(sample(10, true));         // charging, low
+    samples.push_back(sample(100, false, true)); // full on cable
+    samples.push_back(std::nullopt);             // not found
 
     struct Row { settings::IconStyle style; bool light; uint32_t bg; };
     const Row rows[] = {
@@ -270,11 +278,8 @@ bool WriteIconPreview(const std::wstring& path, int size)
     fh.bfOffBits = sizeof(fh) + sizeof(ih);
     fh.bfSize = fh.bfOffBits + pixelBytes;
 
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD w;
-    bool ok = WriteFile(f, &fh, sizeof(fh), &w, nullptr) && WriteFile(f, &ih, sizeof(ih), &w, nullptr) &&
-              WriteFile(f, sheet.data(), pixelBytes, &w, nullptr);
-    CloseHandle(f);
-    return ok;
+    std::string file(reinterpret_cast<const char*>(&fh), sizeof(fh));
+    file.append(reinterpret_cast<const char*>(&ih), sizeof(ih));
+    file.append(reinterpret_cast<const char*>(sheet.data()), pixelBytes);
+    return WriteFileBytes(path, file);
 }
