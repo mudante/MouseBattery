@@ -91,13 +91,14 @@ Project layout:
 | `src/decode.*` | Decoding battery data (Logitech, Xbox) |
 | `src/icons.*` | Drawing the tray icons |
 | `src/drain.*` | "Time left" estimate |
+| `src/release.*` | Reading GitHub's release answer, comparing versions |
 | `src/settings.*` | Settings in the registry |
 | `src/update.*` | Check for updates and self-update |
 | `src/autostart.*` | Start with Windows (sign-in task) |
 | `src/winutil.*` | Small Windows helpers |
 | `src/resource.h` | The version number (change it only here) |
 | `res/` | App icon, manifest and version info (`app.rc`) |
-| `tests/` | Unit tests (decoding, device selection, texts) |
+| `tests/` | Unit tests (decoding, device selection, texts, time left, update check) |
 | `docs/icons/` | Pictures of every icon state for this README |
 | `build.cmd` | Builds the exe |
 | `.github/workflows/build.yml` | Automatic builds on GitHub |

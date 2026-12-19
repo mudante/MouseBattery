@@ -5,10 +5,10 @@
 #include <bcrypt.h>
 #include <winhttp.h>
 
-#include <array>
 #include <string>
 #include <vector>
 
+#include "release.h"
 #include "resource.h"
 #include "update.h"
 #include "winutil.h"
@@ -29,47 +29,6 @@ struct Handle
     HINTERNET h = nullptr;
     ~Handle() { if (h) WinHttpCloseHandle(h); }
 };
-
-std::wstring Widen(const std::string& s)
-{
-    return std::wstring(s.begin(), s.end()); // the values we read are ASCII
-}
-
-// Parses "v2.3.0" / "2.3.0" into {2, 3, 0}; missing parts are 0.
-std::array<int, 3> ParseVersion(const std::wstring& s)
-{
-    std::array<int, 3> v{};
-    size_t i = (!s.empty() && (s[0] == L'v' || s[0] == L'V')) ? 1 : 0;
-    for (int part = 0; part < 3 && i < s.size(); ++part)
-    {
-        while (i < s.size() && iswdigit(s[i])) v[part] = v[part] * 10 + (s[i++] - L'0');
-        if (i < s.size() && s[i] == L'.') ++i;
-        else break;
-    }
-    return v;
-}
-
-std::wstring VersionString(const std::array<int, 3>& v)
-{
-    return std::to_wstring(v[0]) + L"." + std::to_wstring(v[1]) + L"." + std::to_wstring(v[2]);
-}
-
-// Minimal JSON helper: the string value of "key" at or after `from`; `at` gets its position.
-std::string StringValue(const std::string& json, const char* key, size_t from, size_t* at = nullptr)
-{
-    std::string k = std::string("\"") + key + "\"";
-    size_t p = json.find(k, from);
-    if (p == std::string::npos) return {};
-    size_t colon = json.find(':', p + k.size());
-    if (colon == std::string::npos) return {};
-    size_t q1 = colon + 1;
-    while (q1 < json.size() && json[q1] == ' ') ++q1;
-    if (q1 >= json.size() || json[q1] != '"') return {}; // null or not a string
-    size_t q2 = json.find('"', q1 + 1);
-    if (q2 == std::string::npos) return {};
-    if (at) *at = p;
-    return json.substr(q1 + 1, q2 - q1 - 1);
-}
 
 // GET over HTTPS (follows GitHub's redirect to its download host). Returns false on failure.
 bool HttpsGet(const std::wstring& url, const wchar_t* accept, std::string& body, std::wstring& error)
@@ -160,13 +119,13 @@ std::wstring FileVersion(const std::wstring& path)
     if (!GetFileVersionInfoW(path.c_str(), 0, size, buf.data()) ||
         !VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&info), &len) || !info)
         return {};
-    return VersionString({HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS)});
+    return release::VersionString({HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS)});
 }
 } // namespace
 
 std::wstring CurrentVersion()
 {
-    return VersionString({MB_VERSION_MAJOR, MB_VERSION_MINOR, MB_VERSION_PATCH});
+    return release::VersionString({MB_VERSION_MAJOR, MB_VERSION_MINOR, MB_VERSION_PATCH});
 }
 
 UpdateCheck CheckForUpdate()
@@ -176,33 +135,17 @@ UpdateCheck CheckForUpdate()
     if (!HttpsGet(std::wstring(L"https://") + kApiHost + kApiPath, L"application/vnd.github+json", body, result.error))
         return result;
 
-    std::string tag = StringValue(body, "tag_name", 0);
-    if (tag.empty()) { result.error = L"Couldn't read the latest version from GitHub."; return result; }
-
-    auto latest = ParseVersion(Widen(tag));
-    result.ok = true;
-    result.latest = VersionString(latest);
-    result.newer = latest > ParseVersion(CurrentVersion());
-
-    // Find the MouseBattery.exe asset: its "name", then (in GitHub's field order) "digest" and
-    // "browser_download_url" of the same asset.
-    size_t from = body.find("\"assets\"");
-    while (from != std::string::npos)
+    release::Latest latest;
+    if (!release::ParseLatest(body, kAssetName, latest))
     {
-        size_t nameAt = 0;
-        std::string name = StringValue(body, "name", from, &nameAt);
-        if (name.empty()) break;
-        from = nameAt + 1;
-        if (name != kAssetName) continue;
-
-        size_t urlAt = 0, digestAt = 0;
-        std::string url = StringValue(body, "browser_download_url", nameAt, &urlAt);
-        std::string digest = StringValue(body, "digest", nameAt, &digestAt);
-        if (url.empty()) break;
-        result.assetUrl = Widen(url);
-        if (digestAt && digestAt < urlAt && digest.rfind("sha256:", 0) == 0) result.sha256 = Widen(digest.substr(7));
-        break;
+        result.error = L"Couldn't read the latest version from GitHub.";
+        return result;
     }
+    result.ok = true;
+    result.latest = latest.version;
+    result.newer = release::IsNewer(latest.version, CurrentVersion());
+    result.assetUrl = latest.assetUrl;
+    result.sha256 = latest.sha256;
     return result;
 }
 

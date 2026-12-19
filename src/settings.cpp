@@ -1,6 +1,7 @@
 #include <windows.h>
 
 #include "devices.h"
+#include "drain.h"
 #include "settings.h"
 
 #pragma comment(lib, "advapi32.lib")
@@ -42,6 +43,48 @@ void SaveDevices(const DeviceManager& devices)
     SetString(kDevicesValue, devices.SaveKnown());
     SetString(kSelectedValue, devices.SelectedSetting());
     SetQword(kPointingSeenValue, devices.PointingSeen() ? 1 : 0);
+}
+
+namespace
+{
+// "Drain:<device id>:Active", ...
+std::wstring DrainName(const std::wstring& id, const wchar_t* what)
+{
+    return L"Drain:" + id + L":" + what;
+}
+} // namespace
+
+DrainState LoadDrain(const std::wstring& deviceId, bool adoptLegacy)
+{
+    constexpr uint64_t kMissing = ~0ull;
+    DrainState s;
+    if (GetQword(DrainName(deviceId, L"Active").c_str(), kMissing) == kMissing)
+    {
+        // Nothing saved for this device. Versions before 2.7 tracked a single mouse under these names.
+        if (adoptLegacy && GetQword(L"DrainLegacyAdopted", 0) == 0 && GetQword(L"DrainActive", kMissing) != kMissing)
+        {
+            s.active = GetQword(L"DrainActive", 0) != 0;
+            s.startPercent = static_cast<int>(GetQword(L"DrainStartPercent", 0));
+            s.lastPercent = static_cast<int>(GetQword(L"DrainLastPercent", 0));
+            s.activeSec = GetQword(L"DrainActiveSeconds", 0);
+            SetQword(L"DrainLegacyAdopted", 1);
+            SaveDrain(deviceId, s);
+        }
+        return s;
+    }
+    s.active = GetQword(DrainName(deviceId, L"Active").c_str(), 0) != 0;
+    s.startPercent = static_cast<int>(GetQword(DrainName(deviceId, L"StartPercent").c_str(), 0));
+    s.lastPercent = static_cast<int>(GetQword(DrainName(deviceId, L"LastPercent").c_str(), 0));
+    s.activeSec = GetQword(DrainName(deviceId, L"ActiveSeconds").c_str(), 0);
+    return s;
+}
+
+void SaveDrain(const std::wstring& deviceId, const DrainState& s)
+{
+    SetQword(DrainName(deviceId, L"Active").c_str(), s.active ? 1 : 0);
+    SetQword(DrainName(deviceId, L"StartPercent").c_str(), static_cast<uint64_t>(s.startPercent));
+    SetQword(DrainName(deviceId, L"LastPercent").c_str(), static_cast<uint64_t>(s.lastPercent));
+    SetQword(DrainName(deviceId, L"ActiveSeconds").c_str(), s.activeSec);
 }
 
 int LowWarningPercent()

@@ -1,14 +1,20 @@
-// Unit tests for the pure logic: battery decoding, device selection and texts. No framework, no
+// Unit tests for the pure logic: battery decoding, device selection, texts, the time-left
+// estimate and reading GitHub's release answer. No framework, no
 // devices needed. build.cmd builds and runs this; any failure fails the build (also on GitHub).
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #include "activity.h"
 #include "decode.h"
 #include "devices.h"
+#include "drain.h"
+#include "release.h"
 #include "text.h"
 
 namespace
@@ -520,6 +526,195 @@ void TestVidPid()
     CHECK(vid == 7 && pid == 7);
     CHECK(text::Hex4(0x46D) == L"046D" && text::Hex4(0xC547) == L"C547");
 }
+
+// ---------- time left ----------
+
+constexpr uint64_t kMinute = 60ull * 10'000'000; // FILETIME units
+constexpr uint64_t kStart = 133'000'000'000'000'000ull;
+
+// Readings every 5 minutes from `from` to `to` percent, evenly over `hours` of use.
+uint64_t Use(DrainTracker& t, uint64_t now, int from, int to, int hours)
+{
+    const int steps = hours * 12;
+    for (int i = 1; i <= steps; ++i)
+        t.OnReading(from - (from - to) * i / steps, false, now + i * 5 * kMinute);
+    return now + steps * 5 * kMinute;
+}
+
+void TestDrainEstimate()
+{
+    DrainTracker t;
+    CHECK(t.OnReading(100, false, kStart)); // starts a cycle
+    CHECK(!t.HoursLeft(100));
+    Use(t, kStart, 100, 96, 2); // 4% in 2 h of use
+    CHECK(t.State().active && t.State().startPercent == 100 && t.State().lastPercent == 96);
+    CHECK(t.State().activeSec == 2 * 3600);
+    auto h = t.HoursLeft(96);
+    CHECK(h && *h > 47.9 && *h < 48.1); // 2%/h -> 48 h left
+    // The level passed is the current one: at 95% that's 5% in the same 2 h -> 2.5%/h -> 38 h.
+    h = t.HoursLeft(95);
+    CHECK(h && *h > 37.9 && *h < 38.1);
+
+    // Not enough data yet: less than 3% dropped, or less than 2 h of use.
+    DrainTracker small;
+    small.OnReading(100, false, kStart);
+    Use(small, kStart, 100, 98, 3);
+    CHECK(!small.HoursLeft(98));
+    DrainTracker quick;
+    quick.OnReading(100, false, kStart);
+    Use(quick, kStart, 100, 90, 1);
+    CHECK(!quick.HoursLeft(90));
+}
+
+void TestDrainSkipsIdleTime()
+{
+    // Gaps longer than 10 minutes (device asleep, PC off) don't count as use.
+    DrainTracker t;
+    t.OnReading(80, false, kStart);
+    t.OnReading(80, false, kStart + 5 * kMinute);
+    CHECK(t.State().activeSec == 5 * 60);
+    t.OnReading(79, false, kStart + 65 * kMinute); // an hour later
+    CHECK(t.State().activeSec == 5 * 60);
+    t.OnReading(79, false, kStart + 70 * kMinute);
+    CHECK(t.State().activeSec == 10 * 60);
+
+    // Asleep: the time until the next reading doesn't count, even if it's short.
+    t.OnDisconnected();
+    t.OnReading(79, false, kStart + 75 * kMinute);
+    CHECK(t.State().activeSec == 10 * 60);
+    t.OnReading(78, false, kStart + 80 * kMinute);
+    CHECK(t.State().activeSec == 15 * 60);
+
+    // A clock going backwards adds nothing.
+    t.OnReading(78, false, kStart);
+    CHECK(t.State().activeSec == 15 * 60);
+}
+
+void TestDrainCharging()
+{
+    DrainTracker t;
+    t.OnReading(100, false, kStart);
+    uint64_t now = Use(t, kStart, 100, 90, 3);
+    CHECK(t.HoursLeft(90));
+
+    // Charging ends the cycle (saved once), and there's no estimate meanwhile.
+    CHECK(t.OnReading(91, true, now + 5 * kMinute));
+    CHECK(!t.State().active && t.State().activeSec == 0 && !t.HoursLeft(91));
+    CHECK(!t.OnReading(95, true, now + 10 * kMinute)); // nothing new to save
+
+    // Unplugged: a new cycle from the new level.
+    CHECK(t.OnReading(100, false, now + 15 * kMinute));
+    CHECK(t.State().active && t.State().startPercent == 100 && t.State().activeSec == 0);
+
+    // Charged while the app didn't see it (e.g. on another PC): a jump of more than 2% starts over.
+    DrainTracker j;
+    j.OnReading(60, false, kStart);
+    Use(j, kStart, 60, 50, 3);
+    j.OnReading(52, false, kStart + 200 * kMinute); // small rise: noise, same cycle
+    CHECK(j.State().startPercent == 60);
+    j.OnReading(80, false, kStart + 205 * kMinute);
+    CHECK(j.State().startPercent == 80 && j.State().activeSec == 0);
+}
+
+void TestDrainRestart()
+{
+    // After a restart the saved cycle continues, but the time across the restart isn't counted.
+    DrainTracker before;
+    before.OnReading(100, false, kStart);
+    uint64_t now = Use(before, kStart, 100, 94, 3);
+    const DrainState saved = before.State();
+
+    DrainTracker after(saved);
+    CHECK(after.HoursLeft(94)); // the estimate is there right away
+    after.OnReading(94, false, now + 2 * kMinute);
+    CHECK(after.State().activeSec == saved.activeSec);
+    CHECK(after.State().startPercent == 100);
+    after.OnReading(93, false, now + 7 * kMinute);
+    CHECK(after.State().activeSec == saved.activeSec + 5 * 60);
+}
+
+// ---------- update check ----------
+
+std::string ReadTestFile(const char* path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+void TestVersions()
+{
+    CHECK(release::ParseVersion(L"v2.7.3") == (std::array<int, 3>{2, 7, 3}));
+    CHECK(release::ParseVersion(L"2.10.0") == (std::array<int, 3>{2, 10, 0}));
+    CHECK(release::ParseVersion(L"V3") == (std::array<int, 3>{3, 0, 0}));
+    CHECK(release::ParseVersion(L"") == (std::array<int, 3>{0, 0, 0}));
+    CHECK(release::VersionString({2, 7, 3}) == L"2.7.3");
+    CHECK(release::IsNewer(L"2.7.4", L"2.7.3"));
+    CHECK(release::IsNewer(L"2.10.0", L"2.9.9")); // numbers, not text
+    CHECK(release::IsNewer(L"3.0.0", L"2.99.99"));
+    CHECK(!release::IsNewer(L"2.7.3", L"2.7.3"));
+    CHECK(!release::IsNewer(L"2.7.2", L"2.7.3"));
+}
+
+void TestRealGitHubReply()
+{
+    // Saved answer of GET /repos/mudante/MouseBattery/releases/latest for v2.7.3.
+    const std::string json = ReadTestFile("tests\\data\\github-latest-release.json");
+    CHECK(json.size() > 1000);
+    release::Latest l;
+    CHECK(release::ParseLatest(json, "MouseBattery.exe", l));
+    CHECK(l.version == L"2.7.3");
+    CHECK(l.assetUrl == L"https://github.com/mudante/MouseBattery/releases/download/v2.7.3/MouseBattery.exe");
+    CHECK(l.sha256 == L"be3fb3aa9d4b76666271ccfd7648f664a98d829507312e8a6f41634b22985e61");
+
+    CHECK(release::ParseLatest(json, "Other.exe", l)); // no such asset: the version, no download
+    CHECK(l.version == L"2.7.3" && l.assetUrl.empty() && l.sha256.empty());
+}
+
+void TestTrickyReplies()
+{
+    release::Latest l;
+
+    // Fields in another order, a decoy "name" in the uploader and in the notes, another asset first.
+    const std::string reordered = R"({
+        "body": "Notes with \"name\": \"MouseBattery.exe\" and { braces [",
+        "assets": [
+            {"browser_download_url": "https://x/zip", "name": "MouseBattery.zip", "digest": "sha256:aaaa"},
+            {"digest": "sha256:BEEF", "uploader": {"name": "MouseBattery.exe", "login": "someone"},
+             "browser_download_url": "https://x/exe", "size": 499, "label": null, "name": "MouseBattery.exe"}
+        ],
+        "name": "MouseBattery 9.0.1",
+        "tag_name": "v9.0.1"
+    })";
+    CHECK(release::ParseLatest(reordered, "MouseBattery.exe", l));
+    CHECK(l.version == L"9.0.1" && l.assetUrl == L"https://x/exe" && l.sha256 == L"BEEF");
+
+    // No digest, or not a sha256 one: download without a checksum to compare.
+    CHECK(release::ParseLatest(R"({"tag_name":"v1.2.3","assets":[{"name":"MouseBattery.exe","browser_download_url":"https://x/a"}]})",
+                               "MouseBattery.exe", l));
+    CHECK(l.assetUrl == L"https://x/a" && l.sha256.empty());
+    CHECK(release::ParseLatest(R"({"tag_name":"v1.2.3","assets":[{"name":"MouseBattery.exe","digest":"md5:12","browser_download_url":"https://x/a"}]})",
+                               "MouseBattery.exe", l));
+    CHECK(l.sha256.empty());
+
+    // A release without assets (still being built): the version, nothing to download.
+    CHECK(release::ParseLatest(R"({"tag_name": "v2.8.0", "assets": []})", "MouseBattery.exe", l));
+    CHECK(l.version == L"2.8.0" && l.assetUrl.empty());
+
+    // tag_name only counts on the release itself, not inside an asset.
+    CHECK(!release::ParseLatest(R"({"assets":[{"tag_name":"v5.0.0"}]})", "MouseBattery.exe", l));
+
+    // Not a release: errors, garbage, cut-off answers. None may crash or hang.
+    CHECK(!release::ParseLatest(R"({"message":"API rate limit exceeded"})", "MouseBattery.exe", l));
+    CHECK(!release::ParseLatest(R"({"tag_name": null})", "MouseBattery.exe", l));
+    CHECK(!release::ParseLatest("", "MouseBattery.exe", l));
+    CHECK(!release::ParseLatest("<html>502 Bad Gateway</html>", "MouseBattery.exe", l));
+    CHECK(!release::ParseLatest("[1,2,3]", "MouseBattery.exe", l));
+    const std::string real = ReadTestFile("tests\\data\\github-latest-release.json");
+    for (size_t cut = 0; cut < real.size(); cut += 7) release::ParseLatest(real.substr(0, cut), "MouseBattery.exe", l);
+    CHECK(release::ParseLatest(R"({"tag_name":"v1.0.0","assets":[{"name":"MouseBattery.exe","browser_download_url":"https://x/a)",
+                               "MouseBattery.exe", l)); // cut off inside the download link
+    CHECK(l.version == L"1.0.0" && l.assetUrl.empty());
+}
 } // namespace
 
 int main()
@@ -546,6 +741,13 @@ int main()
     TestMenuText();
     TestLowBatteryText();
     TestVidPid();
+    TestDrainEstimate();
+    TestDrainSkipsIdleTime();
+    TestDrainCharging();
+    TestDrainRestart();
+    TestVersions();
+    TestRealGitHubReply();
+    TestTrickyReplies();
 
     std::printf("%d checks, %d failed\n", gChecks, gFailures);
     return gFailures ? 1 : 0;
