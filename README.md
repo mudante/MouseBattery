@@ -81,6 +81,9 @@ Project layout:
 | Path | What's in it |
 |---|---|
 | `src/main.cpp` | Tray icon, menu, notifications, startup |
+| `src/text.*` | What the tooltip, menu and notifications say |
+| `src/diagnostics.*` | The `--probe`, `--listen`, `--preview` ... command-line checks |
+| `src/activity.*` | Which mouse or controller is in use (for **Automatic**) |
 | `src/devices.*` | All known devices and which one the tray shows |
 | `src/source.h`, `src/battery.h` | What every battery source (brand) provides |
 | `src/hidpp.*` | Logitech source: HID++ battery reads and live events |
@@ -91,9 +94,10 @@ Project layout:
 | `src/settings.*` | Settings in the registry |
 | `src/update.*` | Check for updates and self-update |
 | `src/autostart.*` | Start with Windows (sign-in task) |
+| `src/winutil.*` | Small Windows helpers |
 | `src/resource.h` | The version number (change it only here) |
 | `res/` | App icon, manifest and version info (`app.rc`) |
-| `tests/` | Unit tests (decoding, device selection) |
+| `tests/` | Unit tests (decoding, device selection, texts) |
 | `docs/icons/` | Pictures of every icon state for this README |
 | `build.cmd` | Builds the exe |
 | `.github/workflows/build.yml` | Automatic builds on GitHub |

@@ -1,5 +1,6 @@
 #include <windows.h>
 
+#include "devices.h"
 #include "settings.h"
 
 #pragma comment(lib, "advapi32.lib")
@@ -24,6 +25,25 @@ void SetDword(const wchar_t* name, DWORD v)
 
 namespace settings
 {
+namespace
+{
+constexpr wchar_t kDevicesValue[] = L"Devices";              // DeviceManager::SaveKnown()
+constexpr wchar_t kSelectedValue[] = L"SelectedDevice";      // empty = automatic
+constexpr wchar_t kPointingSeenValue[] = L"PointingDeviceSeen";
+} // namespace
+
+void LoadDevices(DeviceManager& devices)
+{
+    devices.Load(GetString(kDevicesValue), GetString(kSelectedValue), GetQword(kPointingSeenValue, 0) != 0);
+}
+
+void SaveDevices(const DeviceManager& devices)
+{
+    SetString(kDevicesValue, devices.SaveKnown());
+    SetString(kSelectedValue, devices.SelectedSetting());
+    SetQword(kPointingSeenValue, devices.PointingSeen() ? 1 : 0);
+}
+
 int LowWarningPercent()
 {
     // The menu offers kWarningChoices; any 0-99 value set in the registry is honoured too.

@@ -9,7 +9,7 @@
 #include <string>
 
 #include "autostart.h"
-#include "update.h" // ExePath
+#include "winutil.h"
 
 #pragma comment(lib, "taskschd.lib")
 #pragma comment(lib, "ole32.lib")

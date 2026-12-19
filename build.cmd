@@ -21,5 +21,5 @@ echo Built build\MouseBattery.exe
 rem Unit tests for the pure logic (tests\): build and run them; a failing test fails the build.
 if not exist build\obj\tests mkdir build\obj\tests
 cl /nologo /utf-8 /std:c++20 /EHsc /W4 /permissive- /DUNICODE /D_UNICODE /DNOMINMAX /I src ^
-   /Fobuild\obj\tests\ /Febuild\tests.exe tests\tests.cpp src\decode.cpp src\devices.cpp || exit /b 1
+   /Fobuild\obj\tests\ /Febuild\tests.exe tests\tests.cpp src\decode.cpp src\devices.cpp src\text.cpp || exit /b 1
 build\tests.exe || (echo Unit tests failed. & exit /b 1)

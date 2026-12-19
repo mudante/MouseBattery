@@ -11,6 +11,7 @@
 
 #include "resource.h"
 #include "update.h"
+#include "winutil.h"
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -161,28 +162,7 @@ std::wstring FileVersion(const std::wstring& path)
         return {};
     return VersionString({HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS)});
 }
-
-bool WriteAll(const std::wstring& path, const std::string& data)
-{
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    bool ok = WriteFile(f, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
-    CloseHandle(f);
-    return ok;
-}
 } // namespace
-
-std::wstring ExePath()
-{
-    std::wstring p(MAX_PATH, L'\0');
-    for (;;)
-    {
-        DWORD n = GetModuleFileNameW(nullptr, p.data(), static_cast<DWORD>(p.size()));
-        if (n < p.size()) { p.resize(n); return p; }
-        p.resize(p.size() * 2);
-    }
-}
 
 std::wstring CurrentVersion()
 {
@@ -254,7 +234,7 @@ InstallResult InstallUpdate(const UpdateCheck& update)
     const std::wstring fresh = exe + L".new";
     const std::wstring old = exe + L".old";
 
-    if (!WriteAll(fresh, data))
+    if (!WriteFileBytes(fresh, data))
     {
         result.error = L"Couldn't save the download next to the app (is the folder read-only?).";
         DeleteFileW(fresh.c_str());
