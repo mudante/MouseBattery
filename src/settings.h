@@ -2,9 +2,15 @@
 #include <cstdint>
 #include <string>
 
+class DeviceManager;
+
 // User preferences and small bits of state, stored under HKCU\Software\MouseBattery.
 namespace settings
 {
+// The devices seen, the one chosen in the menu, and whether a mouse ever answered on this PC.
+void LoadDevices(DeviceManager& devices);
+void SaveDevices(const DeviceManager& devices);
+
 enum class IconStyle : uint32_t { Battery = 0, Number = 1 };
 
 constexpr int kWarningChoices[] = {0, 10, 15, 20, 30}; // 0 = off

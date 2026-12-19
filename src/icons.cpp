@@ -1,6 +1,7 @@
 // Tray icon rendering into plain 32-bit ARGB pixel buffers (no GDI+).
 
 #include <windows.h>
+#include <shellscalingapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +13,8 @@
 
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shcore.lib")
 
 namespace
 {
@@ -169,6 +172,25 @@ Pixels Render(const BatteryReading* r, settings::IconStyle style, bool light, in
     return px;
 }
 } // namespace
+
+// The tray is on the primary monitor's taskbar. GetSystemMetrics() keeps the scaling from
+// sign-in, so after changing it in Settings the icon would be drawn at the old size and stretched
+// by Windows (blurry). Ask for the primary monitor's current scaling instead.
+int TrayIconSize()
+{
+    UINT dpiX = 0, dpiY = 0;
+    HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (FAILED(GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) || dpiX == 0) dpiX = GetDpiForSystem();
+    return (std::max)(16, GetSystemMetricsForDpi(SM_CXSMICON, dpiX));
+}
+
+bool TaskbarIsLight()
+{
+    DWORD v = 0, size = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS &&
+           v == 1;
+}
 
 HICON MakeTrayIcon(const BatteryReading* r, settings::IconStyle style, bool lightTaskbar, int size)
 {

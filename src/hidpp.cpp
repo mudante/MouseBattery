@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "decode.h"
+#include "text.h"
 #include "hidpp.h"
 
 #pragma comment(lib, "setupapi.lib")
@@ -54,13 +55,6 @@ template <size_t N>
 bool Contains(const USHORT (&arr)[N], USHORT v)
 {
     return std::find(std::begin(arr), std::end(arr), v) != std::end(arr);
-}
-
-std::wstring Hex4(USHORT v)
-{
-    wchar_t b[8];
-    swprintf_s(b, L"%04X", v);
-    return b;
 }
 
 std::wstring Widen(const char* s)
@@ -394,7 +388,7 @@ std::vector<BatteryReading> ScanLogitech(bool receiversOnly, const LogFn& log)
     for (const auto& c : candidates)
     {
         if (log)
-            log(L"  PID " + Hex4(c.pid) + (c.receiver ? L" (receiver) " : L" (direct) ") + c.path);
+            log(L"  PID " + text::Hex4(c.pid) + (c.receiver ? L" (receiver) " : L" (direct) ") + c.path);
 
         Device d(c.path);
         if (!d.IsOpen())
@@ -546,7 +540,7 @@ private:
                 p->len = c.reportLen;
                 p->pid = c.pid;
                 if (p->h == INVALID_HANDLE_VALUE || !p->ev) continue;
-                if (log_) log_(L"Listening on PID " + Hex4(c.pid) + (c.reportLen == 7 ? L" short" : L" long"));
+                if (log_) log_(L"Listening on PID " + text::Hex4(c.pid) + (c.reportLen == 7 ? L" short" : L" long"));
                 if (c.receiver && c.reportLen == 7) EnableWirelessNotifications(p->h, log_);
                 if (p->StartRead()) ports.push_back(std::move(p));
             }

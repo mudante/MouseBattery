@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "decode.h"
+#include "text.h"
 #include "xbox.h"
 
 #pragma comment(lib, "xinput.lib")
@@ -25,13 +26,6 @@ namespace
 {
 namespace wgi = winrt::Windows::Gaming::Input;
 namespace power = winrt::Windows::Devices::Power;
-
-std::wstring Hex4(unsigned v)
-{
-    wchar_t b[8];
-    swprintf_s(b, L"%04X", v);
-    return b;
-}
 
 const wchar_t* BatteryTypeName(BYTE t)
 {
@@ -108,7 +102,7 @@ void ProbeXInput(const LogFn& log)
         XINPUT_CAPABILITIES caps{};
         XInputGetCapabilities(i, 0, &caps);
         log(L"  slot " + std::to_wstring(i) + L": connected, type " + std::to_wstring(caps.Type) + L" subtype " +
-            std::to_wstring(caps.SubType) + L", flags 0x" + Hex4(caps.Flags) +
+            std::to_wstring(caps.SubType) + L", flags 0x" + text::Hex4(caps.Flags) +
             ((caps.Flags & XINPUT_CAPS_WIRELESS) ? L" (wireless)" : L""));
         for (BYTE devType : {static_cast<BYTE>(BATTERY_DEVTYPE_GAMEPAD), static_cast<BYTE>(BATTERY_DEVTYPE_HEADSET)})
         {
@@ -138,8 +132,8 @@ void ProbeWgi(const LogFn& log)
         log(L"  raw game controllers: " + std::to_wstring(raws.Size()));
         for (const auto& c : raws)
         {
-            log(L"    \"" + std::wstring(c.DisplayName()) + L"\" VID " + Hex4(c.HardwareVendorId()) + L" PID " +
-                Hex4(c.HardwareProductId()) + (c.IsWireless() ? L", wireless" : L", wired"));
+            log(L"    \"" + std::wstring(c.DisplayName()) + L"\" VID " + text::Hex4(c.HardwareVendorId()) + L" PID " +
+                text::Hex4(c.HardwareProductId()) + (c.IsWireless() ? L", wireless" : L", wired"));
             log(L"      id: " + std::wstring(c.NonRoamableId()));
             try { LogReport(c.TryGetBatteryReport(), log); }
             catch (const winrt::hresult_error& e) { log(L"      battery report failed: " + std::wstring(e.message())); }

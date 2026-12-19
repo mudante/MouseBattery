@@ -12,6 +12,8 @@
 #include <string>
 
 #include "activity.h"
+#include "text.h"
+#include "winutil.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "xinput.lib")
@@ -57,11 +59,9 @@ void Note(const std::wstring& key, const std::wstring& what)
 // "VID 046D PID C547" from a device path like \\?\HID#VID_046D&PID_C547&MI_01...
 std::wstring VidPid(const std::wstring& path)
 {
-    std::wstring up = path;
-    for (auto& c : up) c = static_cast<wchar_t>(towupper(c));
-    size_t v = up.find(L"VID_"), p = up.find(L"PID_");
-    if (v == std::wstring::npos || p == std::wstring::npos) return L"";
-    return L"VID " + up.substr(v + 4, 4) + L" PID " + up.substr(p + 4, 4);
+    unsigned short vid = 0, pid = 0;
+    if (!text::ParseVidPid(path, vid, pid)) return L"";
+    return L"VID " + text::Hex4(vid) + L" PID " + text::Hex4(pid);
 }
 
 void OnRawInput(HRAWINPUT h)
@@ -175,14 +175,7 @@ void ProbeInput(int seconds, const LogFn& log)
     RegisterClassExW(&wc);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
 
-    // Mice, joysticks and gamepads; INPUTSINK = also while another app has the focus.
-    RAWINPUTDEVICE rid[3] = {
-        {0x01, 0x02, RIDEV_INPUTSINK, hwnd},
-        {0x01, 0x04, RIDEV_INPUTSINK, hwnd},
-        {0x01, 0x05, RIDEV_INPUTSINK, hwnd},
-    };
-    log(RegisterRawInputDevices(rid, 3, sizeof(RAWINPUTDEVICE)) ? L"Raw input registered (mice, joysticks, gamepads)"
-                                                                 : L"Raw input registration failed");
+    log(RegisterInputSink(hwnd) ? L"Raw input registered (mice, joysticks, gamepads)" : L"Raw input registration failed");
     SetTimer(hwnd, kPollTimer, kPollMs, nullptr);
 
     const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(seconds) * 1000;
@@ -199,8 +192,7 @@ void ProbeInput(int seconds, const LogFn& log)
     }
 
     KillTimer(hwnd, kPollTimer);
-    for (auto& r : rid) { r.dwFlags = RIDEV_REMOVE; r.hwndTarget = nullptr; }
-    RegisterRawInputDevices(rid, 3, sizeof(RAWINPUTDEVICE));
+    RegisterInputSink(nullptr);
     DestroyWindow(hwnd);
     gProbe = nullptr;
 }

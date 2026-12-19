@@ -33,6 +33,3 @@ void CleanUpAfterUpdate();
 
 // This build's version, e.g. "2.4.0".
 std::wstring CurrentVersion();
-
-// Full path of the running exe.
-std::wstring ExePath();

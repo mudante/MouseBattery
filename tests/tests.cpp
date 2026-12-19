@@ -1,4 +1,4 @@
-// Unit tests for the pure logic: battery decoding and device selection. No framework, no
+// Unit tests for the pure logic: battery decoding, device selection and texts. No framework, no
 // devices needed. build.cmd builds and runs this; any failure fails the build (also on GitHub).
 
 #include <cstdint>
@@ -9,6 +9,7 @@
 #include "activity.h"
 #include "decode.h"
 #include "devices.h"
+#include "text.h"
 
 namespace
 {
@@ -392,6 +393,133 @@ void TestMenuOrder()
     auto list = m.ForMenu();
     CHECK(list.size() == 3 && list[0]->name == L"Ace" && list[1]->name == L"Zed" && list[2]->name == L"Keys");
 }
+
+// ---------- text ----------
+
+DeviceInfo Info(const wchar_t* id, const wchar_t* name, std::optional<BatteryReading> reading, int lastPercent = -1)
+{
+    DeviceInfo d;
+    d.id = id;
+    d.name = name;
+    d.reading = reading;
+    d.lastPercent = lastPercent;
+    return d;
+}
+
+void TestLevelText()
+{
+    CHECK(text::Level(95, false) == L"95%");
+    CHECK(text::Level(60, true) == L"~60%");
+    BatteryReading r = Dev(L"x", L"X", DeviceKind::Mouse, 42);
+    r.estimated = true;
+    CHECK(text::Level(r) == L"~42%");
+}
+
+void TestTimeLeftText()
+{
+    CHECK(text::TimeLeft(0.4) == L"Less than 1 h of use left");
+    CHECK(text::TimeLeft(1) == L"About 1 h of use left");
+    CHECK(text::TimeLeft(30.6) == L"About 31 h of use left");
+    CHECK(text::TimeLeft(47.4) == L"About 47 h of use left");
+    CHECK(text::TimeLeft(48) == L"About 2 days of use left");
+    CHECK(text::TimeLeft(100) == L"About 4 days of use left");
+
+    BatteryReading r = Dev(L"x", L"X", DeviceKind::Mouse);
+    CHECK(text::WantsTimeLeft(r));
+    r.charging = true;
+    CHECK(!text::WantsTimeLeft(r));
+    r.charging = false;
+    r.full = true;
+    CHECK(!text::WantsTimeLeft(r));
+    r.full = false;
+    r.coarse = true;
+    CHECK(!text::WantsTimeLeft(r));
+}
+
+void TestTooltip()
+{
+    CHECK(text::Tooltip(nullptr, std::nullopt, L"") == L"Mouse not found (asleep, off, or no receiver)");
+
+    BatteryReading r = Dev(L"logitech:m", L"PRO X", DeviceKind::Mouse, 91);
+    DeviceInfo d = Info(L"logitech:m", L"PRO X", r);
+    CHECK(text::Tooltip(&d, std::nullopt, L"") == L"PRO X: 91%\nEstimating time left…");
+    CHECK(text::Tooltip(&d, 30.0, L"") == L"PRO X: 91%\nAbout 30 h of use left");
+
+    d.reading->charging = true;
+    CHECK(text::Tooltip(&d, 30.0, L"") == L"PRO X: 91% (charging)");
+    d.reading->charging = false;
+    d.reading->full = true;
+    d.reading->percent = 100;
+    CHECK(text::Tooltip(&d, std::nullopt, L"") == L"PRO X: 100% (fully charged)");
+
+    // A controller on AA batteries: approximate, and no time-left line.
+    BatteryReading pad = Dev(L"xbox:1", L"Xbox Controller", DeviceKind::Controller, 100);
+    pad.estimated = pad.coarse = true;
+    DeviceInfo p = Info(L"xbox:1", L"Xbox Controller", pad);
+    CHECK(text::Tooltip(&p, 5.0, L"") == L"Xbox Controller: ~100%");
+
+    DeviceInfo asleep = Info(L"logitech:m", L"PRO X", std::nullopt, 80);
+    CHECK(text::Tooltip(&asleep, std::nullopt, L"14:05") == L"PRO X: asleep or disconnected\nLast: 80% at 14:05");
+    asleep.lastEstimated = true;
+    CHECK(text::Tooltip(&asleep, std::nullopt, L"14:05") == L"PRO X: asleep or disconnected\nLast: ~80% at 14:05");
+    DeviceInfo never = Info(L"logitech:m", L"PRO X", std::nullopt);
+    CHECK(text::Tooltip(&never, std::nullopt, L"14:05") == L"PRO X: asleep or disconnected");
+}
+
+void TestMenuText()
+{
+    BatteryReading r = Dev(L"logitech:1234abcd", L"G305", DeviceKind::Mouse, 95);
+    DeviceInfo d = Info(L"logitech:1234abcd", L"G305", r);
+    CHECK(text::MenuStatus(d) == L"95%");
+    d.reading->charging = true;
+    CHECK(text::MenuStatus(d) == L"95% charging");
+    d.reading->charging = false;
+    d.reading->full = true;
+    CHECK(text::MenuStatus(d) == L"95% charged");
+    CHECK(text::MenuStatus(Info(L"a", L"A", std::nullopt, 80)) == L"asleep (80%)");
+    CHECK(text::MenuStatus(Info(L"a", L"A", std::nullopt)) == L"asleep");
+
+    // Two identical mice get the end of their id; a unique name stays as it is.
+    DeviceInfo twin = Info(L"logitech:9999ef01", L"G305", std::nullopt);
+    DeviceInfo pad = Info(L"xbox:1", L"Xbox Controller", std::nullopt);
+    std::vector<const DeviceInfo*> all{&d, &twin, &pad};
+    CHECK(text::MenuName(d, all) == L"G305 (abcd)");
+    CHECK(text::MenuName(twin, all) == L"G305 (ef01)");
+    CHECK(text::MenuName(pad, all) == L"Xbox Controller");
+}
+
+void TestLowBatteryText()
+{
+    BatteryReading m = Dev(L"logitech:m", L"PRO X", DeviceKind::Mouse, 18);
+    auto n = text::LowBattery(m, false, std::nullopt);
+    CHECK(n.title == L"Mouse battery low" && n.body == L"PRO X is at 18%. Charge it soon.");
+    n = text::LowBattery(m, false, 5.0);
+    CHECK(n.body == L"PRO X is at 18%. About 5 h of use left.");
+    m.percent = 4;
+    n = text::LowBattery(m, true, 1.0);
+    CHECK(n.title == L"Mouse battery almost empty" && n.body == L"PRO X is at 4%. Charge it now.");
+
+    BatteryReading pad = Dev(L"xbox:1", L"Xbox Controller", DeviceKind::Controller, 10);
+    pad.estimated = pad.coarse = true;
+    n = text::LowBattery(pad, false, 5.0); // coarse: no time left
+    CHECK(n.title == L"Controller battery low" &&
+          n.body == L"Xbox Controller is at ~10%. Replace or charge the batteries soon.");
+}
+
+void TestVidPid()
+{
+    unsigned short vid = 1, pid = 1;
+    CHECK(text::ParseVidPid(L"\\\\?\\HID#VID_046D&PID_C547&MI_00#8&2a1b&0&0000#{378de44c}", vid, pid));
+    CHECK(vid == 0x046D && pid == 0xC547);
+    CHECK(text::ParseVidPid(L"\\\\?\\hid#vid_045e&pid_0b12&ig_00#9&1", vid, pid)); // any case
+    CHECK(vid == 0x045E && pid == 0x0B12);
+    vid = pid = 7;
+    CHECK(!text::ParseVidPid(L"\\\\?\\ACPI#PNP0303#4&1", vid, pid)); // no ids: left alone
+    CHECK(!text::ParseVidPid(L"VID_04&PID_C547", vid, pid));          // too short
+    CHECK(!text::ParseVidPid(L"VID_ZZZZ&PID_C547", vid, pid));        // not hex
+    CHECK(vid == 7 && pid == 7);
+    CHECK(text::Hex4(0x46D) == L"046D" && text::Hex4(0xC547) == L"C547");
+}
 } // namespace
 
 int main()
@@ -412,6 +540,12 @@ int main()
     TestSaveAndLoad();
     TestForgetAndLimit();
     TestMenuOrder();
+    TestLevelText();
+    TestTimeLeftText();
+    TestTooltip();
+    TestMenuText();
+    TestLowBatteryText();
+    TestVidPid();
 
     std::printf("%d checks, %d failed\n", gChecks, gFailures);
     return gFailures ? 1 : 0;
